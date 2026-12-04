@@ -1,4 +1,4 @@
-#include "wavebench_util.hpp"
+#include "chronocomm_util.hpp"
 
 #include <algorithm>
 #include <array>
@@ -288,7 +288,7 @@ const char *mode_name(TrafficMode mode) {
 
 std::vector<Connection> make_connections(const Options &opts, int nranks) {
   if (nranks < 2)
-    throw std::runtime_error("wavebench needs at least two ranks");
+    throw std::runtime_error("chronocomm needs at least two ranks");
   std::vector<Connection> connections;
   if (opts.mode == TrafficMode::graph) {
     std::ifstream input(opts.graph_file);

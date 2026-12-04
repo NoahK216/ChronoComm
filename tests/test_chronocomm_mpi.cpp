@@ -1,7 +1,7 @@
 // Exercise the actual iteration/reporting code. Placement is intentionally
 // simulated here so request routing can also be checked on a single host.
-#define main wavebench_program_main
-#include "wavebench.cpp"
+#define main chronocomm_program_main
+#include "chronocomm.cpp"
 #undef main
 #include <cassert>
 #include <sstream>
@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
     // Use real pattern construction: a hand-built hostname fixture hid the
     // empty node array that crashed disjoint-pair reports.
     {
-      std::vector<std::string> args = {"wavebench", "--mode", "one-to-one"};
+      std::vector<std::string> args = {"chronocomm", "--mode", "one-to-one"};
       std::vector<char *> argv;
       for (auto &arg : args)
         argv.push_back(arg.data());

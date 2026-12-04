@@ -1,15 +1,15 @@
-# Wavebench
+# ChronoComm
 
 Build with an MPI C++17 compiler loaded:
 
 ```sh
-make wavebench
+make chronocomm
 ```
 
 Reports are written to standard output; redirect the launch to save them:
 
 ```sh
-srun -N 2 -n 2 ./wavebench --window 8 --sizes 64:1048576 > results.out
+srun -N 2 -n 2 ./chronocomm --window 8 --sizes 64:1048576 > results.out
 ```
 
 `--mode one-to-one` is the default and includes multipair runs. With `2P` ranks,
@@ -36,7 +36,7 @@ posting priority; rotate the hub or repeat experiments to examine rank effects.
 For example, inside a suitable four-node allocation:
 
 ```sh
-srun -N 4 -n 32 --ntasks-per-node=8 --cpu-bind=cores ./wavebench \
+srun -N 4 -n 32 --ntasks-per-node=8 --cpu-bind=cores ./chronocomm \
   --mode one-to-many --root 0 --window 8 --sizes 64:1048576 --full
 ```
 
@@ -44,7 +44,7 @@ To sweep node count with a fixed connection count, submit from this directory
 (override the account/partition for your site):
 
 ```sh
-CONNECTION=8 MODE=one-to-many WINDOW=3 sbatch -N 9 wavebench_star.batch
+CONNECTION=8 MODE=one-to-many WINDOW=3 sbatch -N 9 chronocomm_star.batch
 ```
 
 This runs eight steps, from two through nine nodes, with eight connections in
@@ -60,7 +60,7 @@ list; its first rank is the hub in every step. Remote nodes are added in that
 list's order. Both `one-to-many` and `many-to-one` are supported.
 The batch file also accepts `SIZES`, `ITERS`, `WARMUP`, `FULL=0|1`, and
 `WAVEBENCH`. Each step writes `nodes-N.out` inside
-`wavebench_star-JOBID/` (override with `OUTPUT_DIR`), keeping different
+`chronocomm_star-JOBID/` (override with `OUTPUT_DIR`), keeping different
 topologies in separate files. The batch log records placement and output paths.
 
 ## Timing and output
@@ -101,7 +101,7 @@ The canonical Python loader supports summary and full output:
 from pathlib import Path
 from keysight.model.analysis.windowbench_loader import load_windowbench_table
 
-table = load_windowbench_table(Path("wavebench_star-123.out"))
+table = load_windowbench_table(Path("chronocomm_star-123.out"))
 result = table[3][8]  # P connections, W messages per connection
 size = result.for_size(1024)
 endpoints = result.connections[0]
@@ -124,8 +124,8 @@ repository root with `python3 -m unittest model.analysis.test_loaders
 model.analysis.test_windowbench_modes`. MPI behavior also needs inter-node
 validation; a single-host launch of a star is deliberately rejected.
 
-The MPI regression executable (`make test_wavebench_mpi`, then
-`mpiexec -n 3 ./test_wavebench_mpi` with the matching MPI installation) checks
+The MPI regression executable (`make test_chronocomm_mpi`, then
+`mpiexec -n 3 ./test_chronocomm_mpi` with the matching MPI installation) checks
 payload identity for every connection/index over repeated rounds, rotated hubs,
 `W=1,3,32`, exact pooled statistics, per-sender ownership, and rejection of a star with no remote nodes. A four-rank run additionally tests
 two simulated nodes with two ranks each, including exclusion of the other hub-node rank,
@@ -152,7 +152,7 @@ outgoing edges' file order. Full reports retain rank-to-node mappings and
 explicit sender/receiver ranks for every edge.
 
 ```sh
-srun -N 3 -n 3 --ntasks-per-node=1 ./wavebench \
+srun -N 3 -n 3 --ntasks-per-node=1 ./chronocomm \
   --graph cycle.edges --full --window 8 --sizes 64:1048576
 ```
 
@@ -160,5 +160,5 @@ The loader retains graph edges in `result.connections` and measurements in
 `result.for_size(S).connections[connection_id]`. Full reports have no pooled
 summary; `all_posted` belongs to the sender and is shared by that sender's edges.
 
-`wavebench_star.batch` also accepts an ordered subset `NODEFILE` and saves the
+`chronocomm_star.batch` also accepts an ordered subset `NODEFILE` and saves the
 exact rank hostfile used for each node count.

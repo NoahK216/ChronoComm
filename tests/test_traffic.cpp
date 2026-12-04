@@ -1,4 +1,4 @@
-#include "wavebench_util.hpp"
+#include "chronocomm_util.hpp"
 #include <cassert>
 #include <functional>
 #include <chrono>
@@ -7,7 +7,7 @@
 #include <stdexcept>
 
 Options options(std::vector<std::string> args) {
-  args.insert(args.begin(), "wavebench");
+  args.insert(args.begin(), "chronocomm");
   std::vector<char *> argv;
   for (auto &a : args)
     argv.push_back(a.data());
@@ -73,7 +73,7 @@ int main() {
   }
   // Directed graphs retain file order and reject extra payload columns.
   auto temp = std::filesystem::temp_directory_path() /
-      ("wavebench-traffic-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+      ("chronocomm-traffic-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   std::filesystem::create_directory(temp);
   auto graph = temp / "graph.edges";
   std::ofstream(graph) << "0 1\n0 2 # second edge\n2 0\n";
