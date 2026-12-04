@@ -1,0 +1,164 @@
+# Wavebench
+
+Build with an MPI C++17 compiler loaded:
+
+```sh
+make wavebench
+```
+
+Reports are written to standard output; redirect the launch to save them:
+
+```sh
+srun -N 2 -n 2 ./wavebench --window 8 --sizes 64:1048576 > results.out
+```
+
+`--mode one-to-one` is the default and includes multipair runs. With `2P` ranks,
+sender `i` talks only to receiver `i+P`, giving P disjoint one-to-one connections.
+Two ranks give one connection. Use graph mode for general directed traffic.
+
+Star modes require at least two nodes and support multiple ranks per node.
+Only the hub rank participates on its node; all ranks on other nodes participate.
+With N nodes and T ranks per node:
+
+| Mode | Traffic | Connections |
+| --- | --- | --- |
+| `one-to-many` | hub sends to every remote rank | `P = (N - 1) * T` |
+| `many-to-one` | every remote rank sends to hub | `P = (N - 1) * T` |
+
+`--root R` selects the zero-based hub node (default `0`), ordered by each node's first
+world rank. The first rank on that node is the hub, so world rank 0 always
+participates. `--window W` means **W messages per
+connection**, with `1 <= W <= 32`. Each iteration transfers `P*W*S` bytes;
+the hub handles `P*W` payload requests. Star messages are posted in message-index
+order, then ascending peer-rank order. The first peer therefore always has
+posting priority; rotate the hub or repeat experiments to examine rank effects.
+
+For example, inside a suitable four-node allocation:
+
+```sh
+srun -N 4 -n 32 --ntasks-per-node=8 --cpu-bind=cores ./wavebench \
+  --mode one-to-many --root 0 --window 8 --sizes 64:1048576 --full
+```
+
+To sweep node count with a fixed connection count, submit from this directory
+(override the account/partition for your site):
+
+```sh
+CONNECTION=8 MODE=one-to-many WINDOW=3 sbatch -N 9 wavebench_star.batch
+```
+
+This runs eight steps, from two through nine nodes, with eight connections in
+every step. Each step launches one hub rank and eight remote ranks. Connections
+are split evenly across the participating remote nodes; when division is not
+exact, the first remainder nodes receive one extra connection. For example,
+eight connections across three remote nodes are distributed 3, 3, 2.
+`CONNECTION` must be at least N-1. The exclusive allocation must have enough
+CPUs for CONNECTION ranks on one remote node in the two-node step.
+
+`ROOT` selects the fixed physical hub from the allocation's zero-based node
+list; its first rank is the hub in every step. Remote nodes are added in that
+list's order. Both `one-to-many` and `many-to-one` are supported.
+The batch file also accepts `SIZES`, `ITERS`, `WARMUP`, `FULL=0|1`, and
+`WAVEBENCH`. Each step writes `nodes-N.out` inside
+`wavebench_star-JOBID/` (override with `OUTPUT_DIR`), keeping different
+topologies in separate files. The batch log records placement and output paths.
+
+## Timing and output
+
+Receivers post all incoming receives before a barrier on the active-rank communicator. Each sender then
+records its own start and posts all its sends. Receivers timestamp each
+`MPI_Waitany` completion and return timestamp arrays with nonblocking messages.
+All payload and feedback requests finish before the next iteration.
+
+`idx i` identifies message index i **within a connection**, not the ordinal
+position in which it completed. It measures receiver-observed completion,
+corrected into the sender's clock, relative to that sender's iteration start.
+For one-to-many all connections share the hub's start; posting other connections
+is part of their measured latency. For many-to-one each sender has its own start.
+The barrier does not guarantee simultaneous exits, and timestamps are not NIC
+arrival timestamps.
+
+Each connection gets its own sender-minus-receiver clock calibration. Disjoint
+pairs calibrate concurrently; stars calibrate hub/leaf connections sequentially.
+Calibration, measurement, and reporting use only the active-rank communicator.
+Inactive ranks proceed to MPI finalization without entering these collectives.
+Calibration and measurement samples are distinct.
+
+Summary reports pool raw samples across connections for `clock_offset` and
+`idx`, and across **senders** for `all_posted`. With I iterations:
+
+- Each summarized `idx` has `P*I` samples.
+- One-to-many `all_posted` has `I` samples, covering the hub's entire `P*W` loop.
+- Many-to-one `all_posted` has `P*I` samples, each covering a leaf's `W` sends.
+
+`--full` reports each connection under `# [ Connection x ]`, including its
+clock offset, sender posting time, and completion measurements. Endpoint lines
+show hostnames only; multiple connections may have identical hostname pairs.
+
+The canonical Python loader supports summary and full output:
+
+```python
+from pathlib import Path
+from keysight.model.analysis.windowbench_loader import load_windowbench_table
+
+table = load_windowbench_table(Path("wavebench_star-123.out"))
+result = table[3][8]  # P connections, W messages per connection
+size = result.for_size(1024)
+endpoints = result.connections[0]
+completion = size.connections[0].index(0)  # full output
+posting = size.senders[endpoints.sender]
+```
+
+`table.mode`, `table.root`, and `table.full` retain the report identity.
+`size.statistic` distinguishes median from mean headers; the existing numeric
+field `EventMeasurement.mean_us` retains its historical API name even for
+median reports. Summary output still uses `size.index(i)` and
+`size.all_posted`. Full reports have no synthesized summary. Tables reject
+mixed modes, roots, full/summary layouts, or statistics rather than combining
+incompatible measurements. Endpoint/node metadata is checked across sizes.
+
+## Validation
+
+Run the connection/CLI tests with `make check`. Run loader tests from the
+repository root with `python3 -m unittest model.analysis.test_loaders
+model.analysis.test_windowbench_modes`. MPI behavior also needs inter-node
+validation; a single-host launch of a star is deliberately rejected.
+
+The MPI regression executable (`make test_wavebench_mpi`, then
+`mpiexec -n 3 ./test_wavebench_mpi` with the matching MPI installation) checks
+payload identity for every connection/index over repeated rounds, rotated hubs,
+`W=1,3,32`, exact pooled statistics, per-sender ownership, and rejection of a star with no remote nodes. A four-rank run additionally tests
+two simulated nodes with two ranks each, including exclusion of the other hub-node rank,
+root remapping, calibration, and both reporting modes. Its routing fixtures simulate placement so it also runs
+locally; this does not replace a real multi-node benchmark run.
+
+
+## Directed graphs
+
+`--mode graph --graph FILE --full` uses one directed edge per line:
+
+```text
+# sender receiver
+0 1
+1 2
+2 0
+```
+
+Rank IDs refer to the MPI launch. Connection IDs follow file order; self-edges,
+duplicate directed rank pairs, and extra columns are rejected. Every connection
+sends the same message size S and window W. Ranks may both send and receive,
+so cycles are supported. Each sender posts in message-index order, then its
+outgoing edges' file order. Full reports retain rank-to-node mappings and
+explicit sender/receiver ranks for every edge.
+
+```sh
+srun -N 3 -n 3 --ntasks-per-node=1 ./wavebench \
+  --graph cycle.edges --full --window 8 --sizes 64:1048576
+```
+
+The loader retains graph edges in `result.connections` and measurements in
+`result.for_size(S).connections[connection_id]`. Full reports have no pooled
+summary; `all_posted` belongs to the sender and is shared by that sender's edges.
+
+`wavebench_star.batch` also accepts an ordered subset `NODEFILE` and saves the
+exact rank hostfile used for each node count.

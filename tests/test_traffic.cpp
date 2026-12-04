@@ -1,0 +1,104 @@
+#include "wavebench_util.hpp"
+#include <cassert>
+#include <functional>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+
+Options options(std::vector<std::string> args) {
+  args.insert(args.begin(), "wavebench");
+  std::vector<char *> argv;
+  for (auto &a : args)
+    argv.push_back(a.data());
+  return parse_options(static_cast<int>(argv.size()), argv.data(), 0);
+}
+
+void rejects(const std::function<void()> &action) {
+  bool threw = false;
+  try {
+    action();
+  } catch (const std::runtime_error &) {
+    threw = true;
+  }
+  assert(threw);
+}
+
+int main() {
+  auto opts = options({});
+  assert(opts.mode == TrafficMode::one_to_one && opts.root == 0 && !opts.full);
+  assert(std::string(mode_name(opts.mode)) == "One-to-One");
+  auto pairs = make_connections(opts, 6);
+  assert(pairs.size() == 3);
+  for (int i = 0; i < 3; ++i)
+    assert(pairs[i].id == i && pairs[i].sender == i &&
+           pairs[i].receiver == i + 3);
+  {
+    auto pair_opts = options({"--mode", "one-to-one"});
+    auto edges = make_connections(pair_opts, 6);
+    assert(edges.size() == 3);
+    for (int i = 0; i < 3; ++i)
+      assert(edges[i].id == i && edges[i].sender == i &&
+             edges[i].receiver == i + 3);
+    rejects([&] { make_connections(pair_opts, 3); });
+  }
+  for (const auto &mode : {"one-to-many", "many-to-one"}) {
+    for (int root = 0; root < 4; ++root) {
+      opts = options({"--mode", mode, "--root", std::to_string(root),
+                      "--window", "32", "-f"});
+      assert(opts.full && opts.window == 32);
+      auto star = make_connections(opts, 4);
+      assert(star.size() == 3);
+      int leaf = 0;
+      for (const auto &c : star) {
+        if (leaf == root)
+          ++leaf;
+        assert(c.sender != c.receiver);
+        if (opts.mode == TrafficMode::one_to_many)
+          assert(c.sender == root && c.receiver == leaf);
+        else
+          assert(c.sender == leaf && c.receiver == root);
+        ++leaf;
+      }
+    }
+  }
+  // Two ranks give one connection; fan-in reverses its direction.
+  for (const auto &mode : {"one-to-one", "one-to-many", "many-to-one"}) {
+    opts = options({"--mode", mode, "--full"});
+    auto edges = make_connections(opts, 2);
+    assert(edges.size() == 1);
+    assert(edges[0].sender == (opts.mode == TrafficMode::many_to_one ? 1 : 0));
+    assert(edges[0].receiver ==
+           (opts.mode == TrafficMode::many_to_one ? 0 : 1));
+  }
+  // Directed graphs retain file order and reject extra payload columns.
+  auto temp = std::filesystem::temp_directory_path() /
+      ("wavebench-traffic-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directory(temp);
+  auto graph = temp / "graph.edges";
+  std::ofstream(graph) << "0 1\n0 2 # second edge\n2 0\n";
+  auto g = options({"--graph", graph.string(), "--full", "--sizes", "64"});
+  auto edges = make_connections(g, 3);
+  assert(edges.size() == 3);
+  assert(edges[0].id == 0 && edges[0].sender == 0 && edges[0].receiver == 1);
+  assert(edges[1].id == 1 && edges[1].sender == 0 && edges[1].receiver == 2);
+  assert(edges[2].id == 2 && edges[2].sender == 2 && edges[2].receiver == 0);
+  rejects([&] { make_connections(g, 2); });
+  rejects([&] { options({"--graph", graph.string()}); });
+  for (const auto &invalid : {"0 1 8\n", "0 1\n0 1\n", "0 0\n", ""}) {
+    std::ofstream(graph) << invalid;
+    rejects([&] { make_connections(g, 3); });
+  }
+  std::filesystem::remove_all(temp);
+  rejects([] { options({"--mode", "many-to-many"}); });
+  rejects([] { options({"--mode", "all-to-all"}); });
+  rejects([] { options({"--mode"}); });
+  rejects([] { options({"--root", "-1"}); });
+  rejects([] { options({"--root", "1"}); });
+  rejects([] { options({"--window", "33"}); });
+  rejects([] { make_connections(options({}), 3); });
+  rejects([] {
+    make_connections(options({"--mode", "one-to-many", "--root", "3"}), 3);
+  });
+  rejects([] { make_connections(options({"--mode", "many-to-one"}), 1); });
+}
