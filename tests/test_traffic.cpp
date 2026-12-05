@@ -1,9 +1,9 @@
 #include "chronocomm_util.hpp"
 #include <cassert>
-#include <functional>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <stdexcept>
 
 Options options(std::vector<std::string> args) {
@@ -72,8 +72,11 @@ int main() {
            (opts.mode == TrafficMode::many_to_one ? 0 : 1));
   }
   // Directed graphs retain file order and reject extra payload columns.
-  auto temp = std::filesystem::temp_directory_path() /
-      ("chronocomm-traffic-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  auto temp =
+      std::filesystem::temp_directory_path() /
+      ("chronocomm-traffic-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
   std::filesystem::create_directory(temp);
   auto graph = temp / "graph.edges";
   std::ofstream(graph) << "0 1\n0 2 # second edge\n2 0\n";
@@ -96,6 +99,18 @@ int main() {
   rejects([] { options({"--root", "-1"}); });
   rejects([] { options({"--root", "1"}); });
   rejects([] { options({"--window", "33"}); });
+  assert(options({}).warmup.for_size(64) == 100);
+  assert(options({"--warmup", "0"}).warmup.for_size(64) == 0);
+  assert(options({"--warmup", "25"}).warmup.for_size(64) == 25);
+  const auto warmup = options({"--warmup", "64:0,1024:20"}).warmup;
+  assert(warmup.for_size(64) == 0 && warmup.for_size(65) == 20);
+  assert(warmup.for_size(4096) == 20);
+  rejects([] { options({"--warmup", "-1"}); });
+  rejects([] { options({"--warmup"}); });
+  rejects([] { options({"--iters", "0"}); });
+  const auto schedule = options({"--iters", "64:10,1024:20"}).iters;
+  assert(schedule.for_size(64) == 10 && schedule.for_size(65) == 20);
+  assert(schedule.for_size(4096) == 20);
   rejects([] { make_connections(options({}), 3); });
   rejects([] {
     make_connections(options({"--mode", "one-to-many", "--root", "3"}), 3);

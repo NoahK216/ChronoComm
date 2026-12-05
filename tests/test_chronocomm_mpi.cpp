@@ -6,6 +6,15 @@
 #include <cassert>
 #include <sstream>
 
+// Routing fixtures deliberately use a zero offset; real calibration is also
+// exercised below before and after payload collection.
+void measure_iteration(int bytes, const Options &opts, const Pattern &pattern,
+                       Buffers &buffers, Measurements &measured) {
+  std::vector<TimeLine> before(pattern.outgoing.size(), {0, -1e6, 0});
+  record_measurements(run_iteration(bytes, opts, pattern, buffers),
+                      buffers.outgoing_times, before, opts.window, measured);
+}
+
 int main(int argc, char **argv) {
   MPI_Init(&argc, &argv);
   int rank = 0, nranks = 0;
@@ -15,39 +24,48 @@ int main(int argc, char **argv) {
     MPI_Abort(MPI_COMM_WORLD, 2);
   // Cycles exercise ranks with both incoming and outgoing payloads. Distinct
   // payloads detect incorrect edge tags, stride, message index or feedback.
-  for (int window : {1,3,32}) {
+  for (int window : {1, 3, 32}) {
     Options opts;
     opts.mode = TrafficMode::graph;
     opts.window = window;
     Pattern pattern;
     pattern.comm = MPI_COMM_WORLD;
-    for (int src=0; src<nranks; ++src)
-      pattern.connections.push_back({src,src,(src+1)%nranks});
-    if (nranks > 2) pattern.connections.push_back({nranks,0,2});
+    for (int src = 0; src < nranks; ++src)
+      pattern.connections.push_back({src, src, (src + 1) % nranks});
+    if (nranks > 2)
+      pattern.connections.push_back({nranks, 0, 2});
     for (const auto &edge : pattern.connections) {
-      if (edge.sender == rank) pattern.outgoing.push_back(edge);
-      if (edge.receiver == rank) pattern.incoming.push_back(edge);
+      if (edge.sender == rank)
+        pattern.outgoing.push_back(edge);
+      if (edge.receiver == rank)
+        pattern.incoming.push_back(edge);
     }
-    Buffers buffers(pattern,window,17);
-    Measurements measured(pattern.outgoing.size(),window,2);
-    for (int round=0; round<2; ++round) {
-      for (size_t c=0;c<pattern.outgoing.size();++c)
-        for (int i=0;i<window;++i) {
-          const char value=static_cast<char>(1+pattern.outgoing[c].id*32+i+round*7);
-          auto begin=buffers.send.begin()+(c*window+i)*buffers.stride;
-          std::fill(begin,begin+17,value);
+    Buffers buffers(pattern, window, 17);
+    Measurements measured(pattern.outgoing.size(), window, 2);
+    for (int round = 0; round < 2; ++round) {
+      for (size_t c = 0; c < pattern.outgoing.size(); ++c)
+        for (int i = 0; i < window; ++i) {
+          const char value = static_cast<char>(1 + pattern.outgoing[c].id * 32 +
+                                               i + round * 7);
+          auto begin = buffers.send.begin() + (c * window + i) * buffers.stride;
+          std::fill(begin, begin + 17, value);
         }
-      run_iteration(17,opts,pattern,buffers,std::vector<double>(pattern.outgoing.size(),0),measured);
-      for (size_t c=0;c<pattern.incoming.size();++c)
-        for (int i=0;i<window;++i) {
-          const char expected=static_cast<char>(1+pattern.incoming[c].id*32+i+round*7);
-          auto begin=buffers.receive.begin()+(c*window+i)*buffers.stride;
-          assert(std::all_of(begin,begin+17,[&](char b){return b==expected;}));
+      measure_iteration(17, opts, pattern, buffers, measured);
+      for (size_t c = 0; c < pattern.incoming.size(); ++c)
+        for (int i = 0; i < window; ++i) {
+          const char expected = static_cast<char>(
+              1 + pattern.incoming[c].id * 32 + i + round * 7);
+          auto begin =
+              buffers.receive.begin() + (c * window + i) * buffers.stride;
+          assert(std::all_of(begin, begin + 17,
+                             [&](char b) { return b == expected; }));
         }
     }
-    for (const auto &m : measured.completion) assert(m.count==2);
+    for (const auto &m : measured.completion)
+      assert(m.count == 2);
   }
-  if (rank==0) std::cout << "MPI cyclic graph payload tests passed\n";
+  if (rank == 0)
+    std::cout << "MPI cyclic graph payload tests passed\n";
   if (nranks % 2 == 0) {
     // Use real pattern construction: a hand-built hostname fixture hid the
     // empty node array that crashed disjoint-pair reports.
@@ -56,33 +74,48 @@ int main(int argc, char **argv) {
       std::vector<char *> argv;
       for (auto &arg : args)
         argv.push_back(arg.data());
-      Options opts = parse_options(static_cast<int>(argv.size()), argv.data(), rank);
+      Options opts =
+          parse_options(static_cast<int>(argv.size()), argv.data(), rank);
       opts.window = 2;
       auto pattern = make_pattern(opts, rank, nranks, MPI_COMM_WORLD);
       assert(pattern.connections.size() == static_cast<size_t>(nranks / 2));
-      assert(pattern.nodes.size() == static_cast<size_t>(nranks) * MPI_MAX_PROCESSOR_NAME);
+      assert(pattern.nodes.size() ==
+             static_cast<size_t>(nranks) * MPI_MAX_PROCESSOR_NAME);
       assert(pattern.outgoing.size() == (rank < nranks / 2 ? 1u : 0u));
       assert(pattern.incoming.size() == (rank < nranks / 2 ? 0u : 1u));
       char hostname[MPI_MAX_PROCESSOR_NAME] = {};
       int length = 0;
       MPI_Get_processor_name(hostname, &length);
-      assert(std::string(pattern.nodes.data() + rank * MPI_MAX_PROCESSOR_NAME) == hostname);
+      assert(std::string(pattern.nodes.data() +
+                         rank * MPI_MAX_PROCESSOR_NAME) == hostname);
       auto offsets = moments(pattern.outgoing.size(), 1);
       Measurements measured(pattern.outgoing.size(), opts.window, 1);
       Buffers buffers(pattern, opts.window, 1);
-      run_iteration(1, opts, pattern, buffers,
-                    std::vector<double>(pattern.outgoing.size(), 0), measured);
+      const auto before = calibrate(pattern, opts, rank);
+      record_measurements(run_iteration(1, opts, pattern, buffers),
+                          buffers.outgoing_times, before, opts.window, measured);
+      const auto after = calibrate(pattern, opts, rank);
+      correct_measurements(before, after, opts.window, measured);
+      for (size_t c = 0; c < before.size(); ++c) {
+        assert(std::isfinite(before[c].rtt_s) && before[c].rtt_s >= 0);
+        assert(after[c].timestamp_s > before[c].timestamp_s);
+        assert(measured.completion[c * opts.window].count == 1);
+      }
       for (bool full : {false, true}) {
         opts.full = full;
         std::ostringstream output;
-        report_measurements(1, opts, pattern, offsets, measured, output, rank, nranks);
+        report_measurements(1, opts, pattern, offsets, measured, output, rank,
+                            nranks);
         if (rank == 0) {
           for (const auto &c : pattern.connections) {
             assert(c.sender == c.id && c.receiver == c.id + nranks / 2);
-            const std::string sender = pattern.nodes.data() + c.sender * MPI_MAX_PROCESSOR_NAME;
-            const std::string receiver = pattern.nodes.data() + c.receiver * MPI_MAX_PROCESSOR_NAME;
+            const std::string sender =
+                pattern.nodes.data() + c.sender * MPI_MAX_PROCESSOR_NAME;
+            const std::string receiver =
+                pattern.nodes.data() + c.receiver * MPI_MAX_PROCESSOR_NAME;
             assert(!sender.empty() && !receiver.empty());
-            const auto line = "# Conn " + std::to_string(c.id) + ": [" + sender + ", " + receiver + "]\n";
+            const auto line = "# Conn " + std::to_string(c.id) + ": [" +
+                              sender + ", " + receiver + "]\n";
             assert(output.str().find(line) != std::string::npos);
           }
           assert(output.str().find("# [ One-to-One ]") != std::string::npos);
@@ -98,14 +131,16 @@ int main(int argc, char **argv) {
     }
   }
   const int world_rank = rank, world_size = nranks;
-  // All ranks on one logical node must be rejected, regardless of host placement.
+  // All ranks on one logical node must be rejected, regardless of host
+  // placement.
   Options invalid;
   invalid.mode = TrafficMode::one_to_many;
   bool rejected = false;
   try {
     make_active_comm(invalid, MPI_COMM_WORLD);
   } catch (const std::runtime_error &error) {
-    rejected = std::string(error.what()).find("at least two nodes") != std::string::npos;
+    rejected = std::string(error.what()).find("at least two nodes") !=
+               std::string::npos;
   }
   assert(rejected);
   invalid.root = world_size;
@@ -113,7 +148,8 @@ int main(int argc, char **argv) {
   try {
     make_active_comm(invalid, MPI_COMM_WORLD);
   } catch (const std::runtime_error &error) {
-    rejected = std::string(error.what()).find("outside the node range") != std::string::npos;
+    rejected = std::string(error.what()).find("outside the node range") !=
+               std::string::npos;
   }
   assert(rejected);
   // Four ranks simulate two nodes with two ranks each; three ranks simulate
@@ -129,7 +165,8 @@ int main(int argc, char **argv) {
         opts.root = root;
         opts.window = window;
         MPI_Comm active = make_active_comm(opts, local);
-        const bool expected_active = world_size != 4 || world_rank / 2 != root || world_rank == root * 2;
+        const bool expected_active =
+            world_size != 4 || world_rank / 2 != root || world_rank == root * 2;
         assert((active != MPI_COMM_NULL) == expected_active);
         assert(world_rank != 0 || expected_active);
         if (!expected_active)
@@ -142,16 +179,15 @@ int main(int argc, char **argv) {
         assert(pattern.connections.size() == 2);
         for (const auto &c : pattern.connections) {
           assert(c.sender != c.receiver);
-          assert((mode == TrafficMode::one_to_many ? c.sender : c.receiver) == opts.root);
+          assert((mode == TrafficMode::one_to_many ? c.sender : c.receiver) ==
+                 opts.root);
         }
-        auto calibrated = moments(pattern.outgoing.size(), clock_calibration_iters);
-        calibrate(pattern, opts, calibrated, rank);
+        const auto calibrated = calibrate(pattern, opts, rank);
         for (const auto &m : calibrated)
-          assert(m.count == clock_calibration_iters);
+          assert(std::isfinite(m.rtt_s) && m.rtt_s >= 0);
         constexpr int bytes = 17;
         Buffers buffers(pattern, window, bytes);
         Measurements measured(pattern.outgoing.size(), window, 2);
-        std::vector<double> offsets(pattern.outgoing.size(), 0);
         // Different payloads distinguish connections, message indices, and
         // rounds.
         for (int round = 0; round < 2; ++round) {
@@ -163,7 +199,8 @@ int main(int argc, char **argv) {
               std::fill(begin, begin + bytes, value);
             }
           }
-          run_iteration(bytes, opts, pattern, buffers, offsets, measured);
+          record_measurements(run_iteration(bytes, opts, pattern, buffers),
+                              buffers.outgoing_times, calibrated, window, measured);
           for (size_t c = 0; c < pattern.incoming.size(); ++c) {
             for (int i = 0; i < window; ++i) {
               const char expected = static_cast<char>(
@@ -174,6 +211,18 @@ int main(int argc, char **argv) {
             }
           }
         }
+        const auto after = calibrate(pattern, opts, rank);
+        for (size_t c = 0; c < calibrated.size(); ++c) {
+          assert(after[c].timestamp_s > calibrated[c].timestamp_s);
+          for (int round = 0; round < 2; ++round)
+            for (int i = 0; i < window; ++i) {
+              const double latency_s = measured.completion[c * window + i].samples_us[round] * 1e-6;
+              const auto t = measured.starts_s[round] + latency_s - calibrated[c].offset_s;
+              assert(t >= calibrated[c].timestamp_s &&
+                     t <= after[c].timestamp_s);
+            }
+        }
+        correct_measurements(calibrated, after, window, measured);
         assert(measured.posted.count == (pattern.outgoing.empty() ? 0 : 2));
         for (const auto &m : measured.completion)
           assert(m.count == 2);
@@ -196,7 +245,8 @@ int main(int argc, char **argv) {
           }
         }
         std::ostringstream summary;
-        report_measurements(bytes, opts, pattern, clocks, fixture, summary, rank, nranks);
+        report_measurements(bytes, opts, pattern, clocks, fixture, summary,
+                            rank, nranks);
         if (rank == 0) {
           std::istringstream lines(summary.str());
           std::string line;
@@ -228,7 +278,8 @@ int main(int argc, char **argv) {
         }
         opts.full = true;
         std::ostringstream full;
-        report_measurements(bytes, opts, pattern, clocks, fixture, full, rank, nranks);
+        report_measurements(bytes, opts, pattern, clocks, fixture, full, rank,
+                            nranks);
         if (rank == 0) {
           assert(full.str().find("# [ Connection 0 ]") != std::string::npos);
           assert(full.str().find("# [ Connection 1 ]") != std::string::npos);

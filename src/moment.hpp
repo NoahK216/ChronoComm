@@ -1,57 +1,53 @@
-#ifndef WINDOWBENCH_MOMENT_H
-#define WINDOWBENCH_MOMENT_H
+#pragma once
 
-#include "running_median.h"
 #include <algorithm>
 #include <cmath>
-#include <memory>
-#include <new>
+#include <vector>
 
-struct MedianDeleter {
-  void operator()(RunningMedian median) const {
-    running_median_destroy(median);
-  }
-};
-
-// Reserve enough samples for the entire event before measurement begins:
-// add_us must be called at most `samples` times to keep all statistics aligned.
-// Move-only ownership prevents accidental copies of the median storage.
+// Samples serve both drift correction and exact median reporting. Allocate
+// once before measurement; compute the median only after correction, since
+// selection reorders the samples in place.
 struct Moment {
-  explicit Moment(int samples) : running_median(running_median_create(samples)) {
-    if (!running_median) {
-      throw std::bad_alloc();
+  explicit Moment(int samples) { samples_us.reserve(samples); }
+  Moment(const Moment &) = delete;
+  Moment &operator=(const Moment &) = delete;
+  Moment(Moment &&) = default;
+  Moment &operator=(Moment &&) = default;
+
+  double sum = 0;
+  double sum_sq = 0;
+  double count = 0;
+  mutable std::vector<double> samples_us;
+
+  void add_us(double value) {
+    samples_us.push_back(value);
+    sum += value;
+    sum_sq += value * value;
+    count += 1;
+  }
+
+  template <class Transform> void transform_us(Transform transform) {
+    sum = sum_sq = 0;
+    for (size_t i = 0; i < samples_us.size(); ++i) {
+      double &value = samples_us[i];
+      value = transform(value, i);
+      sum += value;
+      sum_sq += value * value;
     }
   }
 
-  double t_end = 0.0;
-  double t_len = 0.0;
-  double sum = 0.0;
-  double sum_sq = 0.0;
-  double count = 0.0;
-  std::unique_ptr<RunningMedianState, MedianDeleter> running_median;
-
-  void measure_end(double time_end) { t_end = time_end; }
-
-  void normalize_on_start(double time_start) {
-    t_len = (t_end - time_start) * 1e6;
-    add_us(t_len);
+  double mean() const { return count ? sum / count : 0; }
+  double median() const {
+    if (samples_us.empty()) return 0;
+    auto middle = samples_us.begin() + samples_us.size() / 2;
+    std::nth_element(samples_us.begin(), middle, samples_us.end());
+    return samples_us.size() % 2
+               ? *middle
+               : 0.5 * *middle + 0.5 * *std::max_element(samples_us.begin(), middle);
   }
-
-  void add_us(double time_us) {
-    sum += time_us;
-    sum_sq += time_us * time_us;
-    count += 1.0;
-    running_median_insert(running_median.get(), time_us);
-  }
-
-  double mean() const { return count ? sum / count : 0.0; }
-  double median() const { return get_running_median(running_median.get()); }
   double stddev() const {
-    return count > 1.0
-               ? std::sqrt(std::max(0.0, (sum_sq - sum * sum / count) /
-                                            (count - 1.0)))
-               : 0.0;
+    return count > 1
+               ? std::sqrt(std::max(0.0, (sum_sq - sum * sum / count) / (count - 1)))
+               : 0;
   }
 };
-
-#endif /* WINDOWBENCH_MOMENT_H */

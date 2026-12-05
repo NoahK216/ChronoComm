@@ -82,11 +82,32 @@ Each connection gets its own sender-minus-receiver clock calibration. Disjoint
 pairs calibrate concurrently; stars calibrate hub/leaf connections sequentially.
 Calibration, measurement, and reporting use only the active-rank communicator.
 Inactive ranks proceed to MPI finalization without entering these collectives.
-Calibration and measurement samples are distinct.
+Each message size runs a clock-sync round, followed by warmup and measured iterations, then a second clock-sync round.
+`--warmup N` sets the payload warmup count for every size; `--warmup 0` disables
+payload warmups. Per-size schedules such as `--warmup 64:10,1024:20` use the
+same inclusive-bound rules as `--iters`. This option only affects payload
+warmups. Each clock sync uses 1000 exchanges with no discarded warmups and retains only the tuple with the minimum RTT, starting with a fresh
+minimum on every connection in every round.
+
+For a selected tuple `(tm1, ts1, tm2)`, the sender-minus-receiver offset is
+`tm1 + (tm2 - tm1)/2 - ts1`; its timestamp is `ts1` on the receiver's clock.
+After the second sync, each receiver completion timestamp is corrected using
+linear interpolation between that connection's two offset/timestamp anchors.
+The first offset is applied during collection. After the second sync, a linear
+correction updates those samples in place; there is no separate raw timestamp
+buffer. A sender keeps one double per completion for exact medians, one posting
+duration per iteration, and one start time per iteration shared by all outgoing
+connections and indices. Medians use in-place selection after correction, with
+no median heaps. Calibration selection uses constant storage and no median.
+The midpoint estimate assumes symmetric path delay; interpolation accounts for
+linear drift, but does not remove asymmetric-delay bias.
 
 Summary reports pool raw samples across connections for `clock_offset` and
 `idx`, and across **senders** for `all_posted`. With I iterations:
 
+- `clock_offset` summarizes the two selected calibration offsets per connection:
+  `2*P` samples in summary output, or 2 samples per connection in full output.
+  Its median and STD describe those retained anchors, not all sync exchanges.
 - Each summarized `idx` has `P*I` samples.
 - One-to-many `all_posted` has `I` samples, covering the hub's entire `P*W` loop.
 - Many-to-one `all_posted` has `P*I` samples, each covering a leaf's `W` sends.

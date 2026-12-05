@@ -407,11 +407,9 @@ static Statistics summarize(const std::vector<const Moment *> &moments,
     local[0] += m->sum;
     local[1] += m->sum_sq;
     local[2] += m->count;
-    const int n = running_median_count(m->running_median.get());
-    if (local_samples.size() > static_cast<size_t>(INT_MAX - n))
+    if (m->samples_us.size() > static_cast<size_t>(INT_MAX) - local_samples.size())
       throw std::runtime_error("too many samples for pooled median");
-    const double *data = running_median_data(m->running_median.get());
-    local_samples.insert(local_samples.end(), data, data + n);
+    local_samples.insert(local_samples.end(), m->samples_us.begin(), m->samples_us.end());
   }
   MPI_Reduce(local, global, 3, MPI_DOUBLE, MPI_SUM, 0, comm);
   const int n = static_cast<int>(local_samples.size());

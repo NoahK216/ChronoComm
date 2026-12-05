@@ -57,9 +57,12 @@ static inline std::vector<Moment> moments(size_t count, int samples) {
 struct Measurements {
   Moment posted;
   std::vector<Moment> completion;
+  std::vector<double> starts_s; // One per iteration, shared by all outgoing slots.
   Measurements(size_t outgoing, int window, int samples)
       : posted(outgoing ? samples : 1),
-        completion(moments(outgoing * window, samples)) {}
+        completion(moments(outgoing * window, samples)) {
+    if (outgoing) starts_s.reserve(samples);
+  }
 };
 
 [[noreturn]] void usage(const char *argv0);
