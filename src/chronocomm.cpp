@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -15,6 +16,7 @@ struct Buffers {
   std::vector<MPI_Request> sends, receives, feedback;
   std::vector<double> outgoing_times, incoming_times;
   size_t stride;
+  int samples_per_connection = 0;
   Buffers(const Pattern &pattern, int window, int max_size) {
     stride = max_size;
     const size_t nsends = pattern.outgoing.size() * window;
@@ -24,8 +26,14 @@ struct Buffers {
     sends.resize(nsends);
     receives.resize(nrecvs);
     feedback.resize(pattern.outgoing.size() + pattern.incoming.size());
-    outgoing_times.resize(nsends);
-    incoming_times.resize(nrecvs);
+  }
+
+  void prepare_timestamps(const Pattern &pattern, int window, int iterations) {
+    if (iterations > std::numeric_limits<int>::max() / window)
+      throw std::runtime_error("timestamp block exceeds MPI count limit");
+    samples_per_connection = window * iterations;
+    outgoing_times.assign(pattern.outgoing.size() * samples_per_connection, 0);
+    incoming_times.assign(pattern.incoming.size() * samples_per_connection, 0);
   }
 };
 
@@ -88,49 +96,34 @@ struct IterationTimes {
   double posted_s;
 };
 
-// Apply the first anchor immediately. These same samples will later be
-// corrected in place and used for exact median reporting; no raw copy exists.
-void record_measurements(IterationTimes times,
+// Raw receiver timestamps stay in connection/iteration/index order until both
+// clock anchors are available. Statistics work runs outside the timing bracket.
+void record_measurements(const std::vector<IterationTimes> &times,
                          const std::vector<double> &receiver_times,
-                         const std::vector<TimeLine> &before, int window,
+                         const std::vector<TimeLine> &before,
+                         const std::vector<TimeLine> &after, int window,
                          Measurements &measured) {
   if (before.empty())
     return;
-  measured.starts_s.push_back(times.start_s);
-  measured.posted.add_us((times.posted_s - times.start_s) * 1e6);
-  for (size_t c = 0; c < before.size(); ++c)
-    for (int i = 0; i < window; i++) {
-      const size_t slot = c * window + i;
-      measured.completion[slot].add_us(
-          ((receiver_times[slot] - times.start_s) + before[c].offset_s) * 1e6);
-    }
-}
-
-void correct_measurements(const std::vector<TimeLine> &before,
-                          const std::vector<TimeLine> &after, int window,
-                          Measurements &measured) {
+  for (const auto &t : times)
+    measured.posted.add_us((t.posted_s - t.start_s) * 1e6);
   for (size_t c = 0; c < before.size(); ++c) {
-    const double span = after[c].timestamp_s - before[c].timestamp_s;
-    if (!(span > 0))
-      throw std::runtime_error("clock-sync timestamps must increase");
-    const double drift = (after[c].offset_s - before[c].offset_s) / span;
-    for (int i = 0; i < window; i++) {
-      measured.completion[c * window + i].transform_us(
-          [&](double latency_us, size_t iteration) {
-            // L = receiver - start + offset_before. Substituting
-            // receiver = L + start - offset_before into the linear drift
-            // model gives L_corrected = (1+drift)*L + drift*(start-anchor).
-            const double elapsed_s =
-                (measured.starts_s[iteration] - before[c].timestamp_s) -
-                before[c].offset_s;
-            return latency_us + drift * (latency_us + elapsed_s * 1e6);
-          });
+    for (size_t iteration = 0; iteration < times.size(); ++iteration) {
+      for (int i = 0; i < window; ++i) {
+        const double receiver_s =
+            receiver_times[(c * times.size() + iteration) * window + i];
+        measured.completion[c * window + i].add_us(
+            (receiver_s + before[c].offset_at(after[c], receiver_s) -
+             times[iteration].start_s) *
+            1e6);
+      }
     }
   }
 }
 
 IterationTimes run_iteration(int size, const Options &opts,
-                             const Pattern &pattern, Buffers &buffers) {
+                             const Pattern &pattern, Buffers &buffers,
+                             int iteration) {
   const MPI_Comm comm = pattern.comm;
   const int w = opts.window;
   for (int i = 0; i < w; i++) {
@@ -140,11 +133,6 @@ IterationTimes run_iteration(int size, const Options &opts,
       MPI_Irecv(buffers.receive.data() + slot * buffers.stride, size, MPI_CHAR,
                 edge.sender, 2 * edge.id, comm, &buffers.receives[slot]);
     }
-  }
-  for (size_t c = 0; c < pattern.outgoing.size(); c++) {
-    const auto &edge = pattern.outgoing[c];
-    MPI_Irecv(buffers.outgoing_times.data() + c * w, w, MPI_DOUBLE,
-              edge.receiver, 2 * edge.id + 1, comm, &buffers.feedback[c]);
   }
   MPI_Barrier(comm);
   const double start = pattern.outgoing.empty() ? 0 : MPI_Wtime();
@@ -157,29 +145,38 @@ IterationTimes run_iteration(int size, const Options &opts,
     }
   }
   const double posted = pattern.outgoing.empty() ? 0 : MPI_Wtime();
-  // Every rank services its incoming payloads before waiting for outgoing
-  // feedback. This also supports ranks that both send and receive in a graph.
+  // Observe every incoming completion before waiting for outgoing payloads.
+  // Ranks may both send and receive in a graph.
   for (size_t n = 0; n < buffers.receives.size(); ++n) {
-    int slot = MPI_UNDEFINED;
+    int slot;
     MPI_Waitany(static_cast<int>(buffers.receives.size()),
                 buffers.receives.data(), &slot, MPI_STATUS_IGNORE);
-    if (slot == MPI_UNDEFINED)
-      throw std::runtime_error("unexpected inactive receive array");
-    buffers.incoming_times[slot] = MPI_Wtime();
+    buffers.incoming_times[static_cast<size_t>(slot / w) *
+                               buffers.samples_per_connection +
+                           iteration * w + slot % w] = MPI_Wtime();
   }
-  // Send feedback after all local receive timestamps have been collected, so
-  // feedback posting does not interrupt observation of the payload completions.
-  for (size_t c = 0; c < pattern.incoming.size(); ++c) {
-    const auto &edge = pattern.incoming[c];
-    MPI_Isend(buffers.incoming_times.data() + c * w, w, MPI_DOUBLE, edge.sender,
-              2 * edge.id + 1, comm,
-              &buffers.feedback[pattern.outgoing.size() + c]);
-  }
-  MPI_Waitall(static_cast<int>(buffers.feedback.size()),
-              buffers.feedback.data(), MPI_STATUSES_IGNORE);
   MPI_Waitall(static_cast<int>(buffers.sends.size()), buffers.sends.data(),
               MPI_STATUSES_IGNORE);
   return {start, posted};
+}
+
+void exchange_timestamps(const Pattern &pattern, Buffers &buffers) {
+  const MPI_Comm comm = pattern.comm;
+  const int count = buffers.samples_per_connection;
+  // One timestamp block per connection, after the second clock sync.
+  for (size_t c = 0; c < pattern.incoming.size(); ++c) {
+    const auto &edge = pattern.incoming[c];
+    MPI_Isend(buffers.incoming_times.data() + c * count, count, MPI_DOUBLE,
+              edge.sender, 2 * edge.id + 1, comm,
+              &buffers.feedback[pattern.outgoing.size() + c]);
+  }
+  for (size_t c = 0; c < pattern.outgoing.size(); c++) {
+    const auto &edge = pattern.outgoing[c];
+    MPI_Irecv(buffers.outgoing_times.data() + c * count, count, MPI_DOUBLE,
+              edge.receiver, 2 * edge.id + 1, comm, &buffers.feedback[c]);
+  }
+  MPI_Waitall(static_cast<int>(buffers.feedback.size()),
+              buffers.feedback.data(), MPI_STATUSES_IGNORE);
 }
 
 void run_profile(const Options &opts, int rank, int nranks, MPI_Comm comm) {
@@ -189,16 +186,23 @@ void run_profile(const Options &opts, int rank, int nranks, MPI_Comm comm) {
   for (int size : opts.sizes) {
     const int iterations = opts.iters.for_size(size);
     Measurements measured(pattern.outgoing.size(), opts.window, iterations);
-    for (int i = 0; i < opts.warmup.for_size(size); i++)
-      run_iteration(size, opts, pattern, buffers);
+    buffers.prepare_timestamps(pattern, opts.window, iterations);
+    std::vector<IterationTimes> times(pattern.outgoing.empty() ? 0
+                                                               : iterations);
     const auto before = calibrate(pattern, opts, rank);
+    // Warmups reuse iteration zero's timestamp slots; the first measured
+    // iteration overwrites them without allocation or clearing in between.
+    for (int i = 0; i < opts.warmup.for_size(size); i++)
+      run_iteration(size, opts, pattern, buffers, 0);
     for (int i = 0; i < iterations; i++) {
-      const auto times = run_iteration(size, opts, pattern, buffers);
-      record_measurements(times, buffers.outgoing_times, before, opts.window,
-                          measured);
+      const auto t = run_iteration(size, opts, pattern, buffers, i);
+      if (!times.empty())
+        times[i] = t;
     }
     const auto after = calibrate(pattern, opts, rank);
-    correct_measurements(before, after, opts.window, measured);
+    exchange_timestamps(pattern, buffers);
+    record_measurements(times, buffers.outgoing_times, before, after,
+                        opts.window, measured);
     // These two retained offsets are report diagnostics, not calibration
     // samples used to select an offset. Payload statistics still use medians.
     auto offsets = moments(pattern.outgoing.size(), 2);

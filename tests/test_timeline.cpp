@@ -42,14 +42,8 @@ int main() {
   std::vector<TimeLine> pre = {{100.01, 10, 1}, {-19.98, 20, 1}};
   std::vector<TimeLine> post = {{100.03, 30, 1}, {-19.96, 40, 1}};
   Measurements measured(2, 2, 2);
-  record_measurements({15, 15.001}, {15, 16, 25, 26}, pre, 2, measured);
-  record_measurements({25, 25.002}, {25, 26, 35, 36}, pre, 2, measured);
-  const auto *storage = measured.completion[0].samples_us.data();
-  const auto capacity = measured.completion[0].samples_us.capacity();
-  correct_measurements(pre, post, 2, measured);
-  assert(storage == measured.completion[0].samples_us.data());
-  assert(capacity == measured.completion[0].samples_us.capacity());
-  assert(measured.starts_s.size() == 2);
+  record_measurements({{15, 15.001}, {25, 25.002}},
+                      {15, 16, 25, 26, 25, 26, 35, 36}, pre, post, 2, measured);
   close(measured.posted.median(), 1500);
   const double expected[4][2] = {{100.015e6, 100.025e6},
                                  {101.016e6, 101.026e6},
@@ -63,10 +57,19 @@ int main() {
     close(measured.completion[slot].mean(), (expected[slot][0] + expected[slot][1]) / 2);
     close(measured.completion[slot].median(), (expected[slot][0] + expected[slot][1]) / 2);
   }
+  // Check MPI block counts before attempting a potentially huge allocation.
+  Pattern pattern;
+  Buffers buffers(pattern, 32, 1);
+  rejected = false;
+  try {
+    buffers.prepare_timestamps(pattern, 32, std::numeric_limits<int>::max());
+  } catch (const std::runtime_error &) {
+    rejected = true;
+  }
+  assert(rejected);
+
   Measurements empty(0, 2, 2);
-  record_measurements({0, 0}, {}, {}, 2, empty);
-  correct_measurements({}, {}, 2, empty);
-  assert(empty.starts_s.empty());
+  record_measurements({}, {}, {}, {}, 2, empty);
   assert(empty.posted.count == 0);
   std::cout << "TimeLine minimum RTT and drift correction tests passed\n";
 }

@@ -4,9 +4,8 @@
 #include <cmath>
 #include <vector>
 
-// Samples serve both drift correction and exact median reporting. Allocate
-// once before measurement; compute the median only after correction, since
-// selection reorders the samples in place.
+// Retain corrected samples for exact median reporting. Reserve storage before
+// measurement; selection reorders the samples in place during reporting.
 struct Moment {
   explicit Moment(int samples) { samples_us.reserve(samples); }
   Moment(const Moment &) = delete;
@@ -38,16 +37,18 @@ struct Moment {
 
   double mean() const { return count ? sum / count : 0; }
   double median() const {
-    if (samples_us.empty()) return 0;
+    if (samples_us.empty())
+      return 0;
     auto middle = samples_us.begin() + samples_us.size() / 2;
     std::nth_element(samples_us.begin(), middle, samples_us.end());
     return samples_us.size() % 2
                ? *middle
-               : 0.5 * *middle + 0.5 * *std::max_element(samples_us.begin(), middle);
+               : 0.5 * *middle +
+                     0.5 * *std::max_element(samples_us.begin(), middle);
   }
   double stddev() const {
-    return count > 1
-               ? std::sqrt(std::max(0.0, (sum_sq - sum * sum / count) / (count - 1)))
-               : 0;
+    return count > 1 ? std::sqrt(std::max(0.0, (sum_sq - sum * sum / count) /
+                                                   (count - 1)))
+                     : 0;
   }
 };

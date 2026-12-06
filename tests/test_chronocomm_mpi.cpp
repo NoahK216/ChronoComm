@@ -6,15 +6,6 @@
 #include <cassert>
 #include <sstream>
 
-// Routing fixtures deliberately use a zero offset; real calibration is also
-// exercised below before and after payload collection.
-void measure_iteration(int bytes, const Options &opts, const Pattern &pattern,
-                       Buffers &buffers, Measurements &measured) {
-  std::vector<TimeLine> before(pattern.outgoing.size(), {0, -1e6, 0});
-  record_measurements(run_iteration(bytes, opts, pattern, buffers),
-                      buffers.outgoing_times, before, opts.window, measured);
-}
-
 int main(int argc, char **argv) {
   MPI_Init(&argc, &argv);
   int rank = 0, nranks = 0;
@@ -42,6 +33,8 @@ int main(int argc, char **argv) {
     }
     Buffers buffers(pattern, window, 17);
     Measurements measured(pattern.outgoing.size(), window, 2);
+    buffers.prepare_timestamps(pattern, window, 2);
+    std::vector<IterationTimes> times(2);
     for (int round = 0; round < 2; ++round) {
       for (size_t c = 0; c < pattern.outgoing.size(); ++c)
         for (int i = 0; i < window; ++i) {
@@ -50,7 +43,7 @@ int main(int argc, char **argv) {
           auto begin = buffers.send.begin() + (c * window + i) * buffers.stride;
           std::fill(begin, begin + 17, value);
         }
-      measure_iteration(17, opts, pattern, buffers, measured);
+      times[round] = run_iteration(17, opts, pattern, buffers, round);
       for (size_t c = 0; c < pattern.incoming.size(); ++c)
         for (int i = 0; i < window; ++i) {
           const char expected = static_cast<char>(
@@ -61,6 +54,33 @@ int main(int argc, char **argv) {
                              [&](char b) { return b == expected; }));
         }
     }
+    // Nothing has been returned to senders during payload collection.
+    assert(std::all_of(buffers.outgoing_times.begin(), buffers.outgoing_times.end(),
+                       [](double t) { return t == 0; }));
+    exchange_timestamps(pattern, buffers);
+    // Compare every raw timestamp with its receiver's retained block. This
+    // detects connection, iteration, and index permutations in batched feedback.
+    for (const auto &edge : pattern.connections) {
+      std::vector<double> expected(2 * window);
+      if (rank == edge.receiver) {
+        const auto it = std::find_if(pattern.incoming.begin(), pattern.incoming.end(),
+                                    [&](const Connection &c) { return c.id == edge.id; });
+        std::copy_n(buffers.incoming_times.begin() +
+                        (it - pattern.incoming.begin()) * 2 * window,
+                    2 * window, expected.begin());
+      }
+      MPI_Bcast(expected.data(), 2 * window, MPI_DOUBLE, edge.receiver, pattern.comm);
+      if (rank == edge.sender) {
+        const auto it = std::find_if(pattern.outgoing.begin(), pattern.outgoing.end(),
+                                    [&](const Connection &c) { return c.id == edge.id; });
+        assert(std::equal(expected.begin(), expected.end(),
+                          buffers.outgoing_times.begin() +
+                              (it - pattern.outgoing.begin()) * 2 * window));
+      }
+    }
+    std::vector<TimeLine> before(pattern.outgoing.size(), {0, -1e6, 0});
+    std::vector<TimeLine> after(pattern.outgoing.size(), {0, 1e12, 0});
+    record_measurements(times, buffers.outgoing_times, before, after, window, measured);
     for (const auto &m : measured.completion)
       assert(m.count == 2);
   }
@@ -91,11 +111,13 @@ int main(int argc, char **argv) {
       auto offsets = moments(pattern.outgoing.size(), 1);
       Measurements measured(pattern.outgoing.size(), opts.window, 1);
       Buffers buffers(pattern, opts.window, 1);
+      buffers.prepare_timestamps(pattern, opts.window, 1);
       const auto before = calibrate(pattern, opts, rank);
-      record_measurements(run_iteration(1, opts, pattern, buffers),
-                          buffers.outgoing_times, before, opts.window, measured);
+      const auto times = run_iteration(1, opts, pattern, buffers, 0);
       const auto after = calibrate(pattern, opts, rank);
-      correct_measurements(before, after, opts.window, measured);
+      exchange_timestamps(pattern, buffers);
+      record_measurements({times}, buffers.outgoing_times, before, after,
+                          opts.window, measured);
       for (size_t c = 0; c < before.size(); ++c) {
         assert(std::isfinite(before[c].rtt_s) && before[c].rtt_s >= 0);
         assert(after[c].timestamp_s > before[c].timestamp_s);
@@ -182,12 +204,14 @@ int main(int argc, char **argv) {
           assert((mode == TrafficMode::one_to_many ? c.sender : c.receiver) ==
                  opts.root);
         }
-        const auto calibrated = calibrate(pattern, opts, rank);
-        for (const auto &m : calibrated)
-          assert(std::isfinite(m.rtt_s) && m.rtt_s >= 0);
         constexpr int bytes = 17;
         Buffers buffers(pattern, window, bytes);
         Measurements measured(pattern.outgoing.size(), window, 2);
+        buffers.prepare_timestamps(pattern, window, 2);
+        std::vector<IterationTimes> times(2);
+        const auto calibrated = calibrate(pattern, opts, rank);
+        for (const auto &m : calibrated)
+          assert(std::isfinite(m.rtt_s) && m.rtt_s >= 0);
         // Different payloads distinguish connections, message indices, and
         // rounds.
         for (int round = 0; round < 2; ++round) {
@@ -199,8 +223,7 @@ int main(int argc, char **argv) {
               std::fill(begin, begin + bytes, value);
             }
           }
-          record_measurements(run_iteration(bytes, opts, pattern, buffers),
-                              buffers.outgoing_times, calibrated, window, measured);
+          times[round] = run_iteration(bytes, opts, pattern, buffers, round);
           for (size_t c = 0; c < pattern.incoming.size(); ++c) {
             for (int i = 0; i < window; ++i) {
               const char expected = static_cast<char>(
@@ -212,17 +235,18 @@ int main(int argc, char **argv) {
           }
         }
         const auto after = calibrate(pattern, opts, rank);
+        exchange_timestamps(pattern, buffers);
         for (size_t c = 0; c < calibrated.size(); ++c) {
           assert(after[c].timestamp_s > calibrated[c].timestamp_s);
           for (int round = 0; round < 2; ++round)
             for (int i = 0; i < window; ++i) {
-              const double latency_s = measured.completion[c * window + i].samples_us[round] * 1e-6;
-              const auto t = measured.starts_s[round] + latency_s - calibrated[c].offset_s;
+              const auto t = buffers.outgoing_times[(c * 2 + round) * window + i];
               assert(t >= calibrated[c].timestamp_s &&
                      t <= after[c].timestamp_s);
             }
         }
-        correct_measurements(calibrated, after, window, measured);
+        record_measurements(times, buffers.outgoing_times, calibrated, after,
+                            window, measured);
         assert(measured.posted.count == (pattern.outgoing.empty() ? 0 : 2));
         for (const auto &m : measured.completion)
           assert(m.count == 2);

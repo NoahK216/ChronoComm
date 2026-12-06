@@ -28,7 +28,7 @@ With N nodes and T ranks per node:
 `--root R` selects the zero-based hub node (default `0`), ordered by each node's first
 world rank. The first rank on that node is the hub, so world rank 0 always
 participates. `--window W` means **W messages per
-connection**, with `1 <= W <= 32`. Each iteration transfers `P*W*S` bytes;
+connection**, with `W >= 1`. Each iteration transfers `P*W*S` bytes;
 the hub handles `P*W` payload requests. Star messages are posted in message-index
 order, then ascending peer-rank order. The first peer therefore always has
 posting priority; rotate the hub or repeat experiments to examine rank effects.
@@ -67,8 +67,11 @@ topologies in separate files. The batch log records placement and output paths.
 
 Receivers post all incoming receives before a barrier on the active-rank communicator. Each sender then
 records its own start and posts all its sends. Receivers timestamp each
-`MPI_Waitany` completion and return timestamp arrays with nonblocking messages.
-All payload and feedback requests finish before the next iteration.
+`MPI_Waitany` completion into a retained block for each incoming connection.
+All payload requests finish before the next iteration. No timestamp feedback is
+exchanged between iterations. After the second clock sync, each receiver returns
+one contiguous block per connection using nonblocking messages; all feedback
+requests finish before correction and reporting.
 
 `idx i` identifies message index i **within a connection**, not the ordinal
 position in which it completed. It measures receiver-observed completion,
@@ -82,7 +85,11 @@ Each connection gets its own sender-minus-receiver clock calibration. Disjoint
 pairs calibrate concurrently; stars calibrate hub/leaf connections sequentially.
 Calibration, measurement, and reporting use only the active-rank communicator.
 Inactive ranks proceed to MPI finalization without entering these collectives.
-Each message size runs a clock-sync round, followed by warmup and measured iterations, then a second clock-sync round.
+Each message size allocates and initializes timestamp storage, then runs a first
+clock-sync round, payload warmups, measured iterations, a second clock-sync round,
+and finally timestamp feedback and reporting. Warmups reuse the first measured
+iteration's timestamp slots, which measurement overwrites; no allocation or
+buffer clearing separates warmups from measured iterations.
 `--warmup N` sets the payload warmup count for every size; `--warmup 0` disables
 payload warmups. Per-size schedules such as `--warmup 64:10,1024:20` use the
 same inclusive-bound rules as `--iters`. This option only affects payload
@@ -93,12 +100,20 @@ For a selected tuple `(tm1, ts1, tm2)`, the sender-minus-receiver offset is
 `tm1 + (tm2 - tm1)/2 - ts1`; its timestamp is `ts1` on the receiver's clock.
 After the second sync, each receiver completion timestamp is corrected using
 linear interpolation between that connection's two offset/timestamp anchors.
-The first offset is applied during collection. After the second sync, a linear
-correction updates those samples in place; there is no separate raw timestamp
-buffer. A sender keeps one double per completion for exact medians, one posting
-duration per iteration, and one start time per iteration shared by all outgoing
-connections and indices. Medians use in-place selection after correction, with
-no median heaps. Calibration selection uses constant storage and no median.
+Senders store start and post times during collection; receivers retain raw
+completion timestamps in connection/iteration/index order. After feedback,
+senders apply the interpolated offset directly to every receiver timestamp and
+compute latency relative to that iteration's sender start. Statistics are
+accumulated only after the second sync.
+
+For I iterations and window W, each receiver retains `8*I*W` bytes per incoming
+connection. Each sender receives the same-sized raw block per outgoing
+connection, retains one corrected double per completion for exact medians, and
+stores two doubles per iteration for its shared start/post times. Raw blocks are
+reused across message sizes. Timestamp payload volume is unchanged, but feedback
+uses one message per connection per size instead of one per iteration. Blocks
+must fit an MPI `int` count (`I*W <= INT_MAX`). Medians use in-place selection
+after correction; calibration selection uses constant storage and no median.
 The midpoint estimate assumes symmetric path delay; interpolation accounts for
 linear drift, but does not remove asymmetric-delay bias.
 

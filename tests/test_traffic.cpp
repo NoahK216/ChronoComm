@@ -98,7 +98,6 @@ int main() {
   rejects([] { options({"--mode"}); });
   rejects([] { options({"--root", "-1"}); });
   rejects([] { options({"--root", "1"}); });
-  rejects([] { options({"--window", "33"}); });
   assert(options({}).warmup.for_size(64) == 100);
   assert(options({"--warmup", "0"}).warmup.for_size(64) == 0);
   assert(options({"--warmup", "25"}).warmup.for_size(64) == 25);
