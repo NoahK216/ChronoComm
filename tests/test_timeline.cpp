@@ -8,6 +8,24 @@ static void close(double actual, double expected) {
 }
 
 int main() {
+  const std::vector<ClockEdge> edges{{0,1},{1,2},{2,3},{3,0},{0,2},{1,0}};
+  const auto stages=clock_stages(edges);
+  std::set<int> visited;
+  for (const auto &stage:stages) {
+    std::set<int> endpoints;
+    for (int i:stage) {
+      assert(visited.insert(i).second);
+      assert(endpoints.insert(edges[i].first).second);
+      assert(endpoints.insert(edges[i].second).second);
+    }
+  }
+  assert(visited.size()==edges.size());
+  assert(stages[0].size()==2); // Disjoint (0,1) and (2,3) run together.
+  TimeLine directed{2,10,.5};
+  const auto inverted=reverse_clock(directed);
+  close(inverted.offset_s,-2);close(inverted.timestamp_s,12);close(inverted.rtt_s,.5);
+  const auto restored=reverse_clock(inverted);
+  close(restored.offset_s,directed.offset_s);close(restored.timestamp_s,directed.timestamp_s);
   TimeLine best;
   best.observe(10, 9, 12); // RTT 2, midpoint 11, offset +2.
   close(best.offset_s, 2);

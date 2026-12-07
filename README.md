@@ -81,8 +81,31 @@ is part of their measured latency. For many-to-one each sender has its own start
 The barrier does not guarantee simultaneous exits, and timestamps are not NIC
 arrival timestamps.
 
-Each connection gets its own sender-minus-receiver clock calibration. Disjoint
-pairs calibrate concurrently; stars calibrate hub/leaf connections sequentially.
+Clock calibration defaults to **one mapping per unordered node pair**. Active
+ranks form shared-memory communicators; each node's lowest active rank is its
+leader. Leaders run 128 minimum-RTT exchanges with **no discarded warmups**,
+then broadcast the complete selected offset/timestamp/RTT tuple within both
+nodes. Connections between the same nodes share that mapping; reverse-direction
+connections use its inverse, with the anchor timestamp translated into the other
+clock domain. Intra-node connections use zero offset and a local anchor timestamp.
+Disjoint node pairs calibrate in parallel stages; pairs sharing a node are placed
+in separate stages. The topology plan is created once, but every calibration
+round selects fresh anchors. No anchors are reused across message sizes.
+
+This mode requires a common `MPI_Wtime` clock domain across ranks on each host.
+For a timer implementation with process-specific epochs, use the per-connection
+build instead. MPI itself does not guarantee this per-node timer property.
+
+```sh
+make CLOCK_CALIBRATION=connection  # -DCHRONOCOMM_CLOCK_PER_CONNECTION=1
+make CLOCK_CALIBRATION=node        # default; switches back and rebuilds
+```
+
+The Makefile tracks changes to this flag, so switching scopes rebuilds without
+requiring `make clean`. The connection build retains independent, directed
+per-connection calibrations (also 128 exchanges, no clock warmups); disjoint rank
+pairs run concurrently. A startup diagnostic on standard error records scope, probes, exchanges, and
+stage count; standard output retains the existing measurement-table format.
 Calibration, measurement, and reporting use only the active-rank communicator.
 Inactive ranks proceed to MPI finalization without entering these collectives.
 Each message size allocates and initializes timestamp storage, then runs a first
@@ -93,13 +116,14 @@ buffer clearing separates warmups from measured iterations.
 `--warmup N` sets the payload warmup count for every size; `--warmup 0` disables
 payload warmups. Per-size schedules such as `--warmup 64:10,1024:20` use the
 same inclusive-bound rules as `--iters`. This option only affects payload
-warmups. Each clock sync uses 1000 exchanges with no discarded warmups and retains only the tuple with the minimum RTT, starting with a fresh
-minimum on every connection in every round.
+warmups. Each clock sync uses 128 exchanges with no discarded warmups and retains only the tuple with the minimum RTT, starting with a fresh
+minimum for every mapping in every round.
 
 For a selected tuple `(tm1, ts1, tm2)`, the sender-minus-receiver offset is
 `tm1 + (tm2 - tm1)/2 - ts1`; its timestamp is `ts1` on the receiver's clock.
 After the second sync, each receiver completion timestamp is corrected using
-linear interpolation between that connection's two offset/timestamp anchors.
+linear interpolation between that connection's two offset/timestamp anchors
+(shared by node pair in the default build).
 Senders store start and post times during collection; receivers retain raw
 completion timestamps in connection/iteration/index order. After feedback,
 senders apply the interpolated offset directly to every receiver timestamp and
@@ -198,3 +222,38 @@ summary; `all_posted` belongs to the sender and is shared by that sender's edges
 
 `chronocomm_star.batch` also accepts an ordered subset `NODEFILE` and saves the
 exact rank hostfile used for each node count.
+
+## Node-calibration regression
+
+From this directory, `sbatch tests/clock-calibration.batch` runs a four-node,
+two-ranks-per-node regression in an archived source snapshot. It builds both
+clock scopes, exercises rotated stars and disjoint pairs, checks the existing
+payload/statistics regressions, and checks duplicate/reverse/intra-node edges.
+The topology test verifies that three node pairs occupy two stages and that all
+connections sharing a node pair receive the same selected tuple. The default
+workspace binary is not modified by this batch test.
+
+First-round validation of the node-calibration change:
+
+- Job 17670930 passed both builds on c0085–c0088 (four nodes, two ranks per node),
+  including the 3/4-rank routing/statistics regressions, rotated stars, disjoint
+  pairs, shared/reverse/intra-node anchors, and local clock-domain checks.
+  Three node pairs were scheduled in two stages; seven directed connections
+  required three stages in connection scope. Local selected offsets were within
+  approximately 10 ns of zero, with selected local half-RTTs near 250 ns.
+- Job 17670703 passed 360 `collection-cost-2` method collections on c0041/c0042,
+  covering P=1,4; W=1,32; S=1,65536; I=10,100,1000; three repeats with payload/reply
+  verification. The Timeline defaults were 128 probes and zero clock warmups.
+- An earlier multi-step job (17670702) timed out in a rotated-star launch. The
+  standalone reproductions and the complete pinned rerun passed; its cause was
+  not established. The regression runner now pins subset steps and bounds each
+  MPI launch to 60 seconds.
+
+These checks establish routing, anchor sharing, clock-domain consistency on
+these nodes, and collection accounting. They do not independently establish an
+absolute synchronization-error bound for every platform.
+
+Job 17670954 additionally validated the final stdout/stderr separation on
+c0048/c0049: the exact two-size rotated-star stdout was accepted by
+`load_windowbench_table`, and the calibration-scope diagnostic appeared only on
+stderr. All 32 timing-experiment analysis tests passed after integration.

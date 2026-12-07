@@ -112,9 +112,10 @@ int main(int argc, char **argv) {
       Measurements measured(pattern.outgoing.size(), opts.window, 1);
       Buffers buffers(pattern, opts.window, 1);
       buffers.prepare_timestamps(pattern, opts.window, 1);
-      const auto before = calibrate(pattern, opts, rank);
+      ClockCalibrationPlan clock_plan(pattern.comm,clock_edges(pattern),per_connection_clock);
+      const auto before = calibrate(pattern, clock_plan);
       const auto times = run_iteration(1, opts, pattern, buffers, 0);
-      const auto after = calibrate(pattern, opts, rank);
+      const auto after = calibrate(pattern, clock_plan);
       exchange_timestamps(pattern, buffers);
       record_measurements({times}, buffers.outgoing_times, before, after,
                           opts.window, measured);
@@ -209,7 +210,8 @@ int main(int argc, char **argv) {
         Measurements measured(pattern.outgoing.size(), window, 2);
         buffers.prepare_timestamps(pattern, window, 2);
         std::vector<IterationTimes> times(2);
-        const auto calibrated = calibrate(pattern, opts, rank);
+        ClockCalibrationPlan clock_plan(pattern.comm,clock_edges(pattern),per_connection_clock);
+        const auto calibrated = calibrate(pattern, clock_plan);
         for (const auto &m : calibrated)
           assert(std::isfinite(m.rtt_s) && m.rtt_s >= 0);
         // Different payloads distinguish connections, message indices, and
@@ -234,7 +236,7 @@ int main(int argc, char **argv) {
             }
           }
         }
-        const auto after = calibrate(pattern, opts, rank);
+        const auto after = calibrate(pattern, clock_plan);
         exchange_timestamps(pattern, buffers);
         for (size_t c = 0; c < calibrated.size(); ++c) {
           assert(after[c].timestamp_s > calibrated[c].timestamp_s);

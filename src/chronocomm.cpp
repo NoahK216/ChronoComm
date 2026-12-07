@@ -1,5 +1,6 @@
 /* Noah Klein */
 #include "chronocomm_util.hpp"
+#include "clock_calibration.hpp"
 #include "timeline.hpp"
 #include <mpi.h>
 
@@ -9,7 +10,11 @@
 #include <stdexcept>
 
 namespace {
-constexpr int clock_calibration_iters = 1000;
+#ifndef CHRONOCOMM_CLOCK_PER_CONNECTION
+#define CHRONOCOMM_CLOCK_PER_CONNECTION 0
+#endif
+constexpr int clock_calibration_iters = 128;
+constexpr bool per_connection_clock = CHRONOCOMM_CLOCK_PER_CONNECTION;
 
 struct Buffers {
   std::vector<char> send, receive;
@@ -37,57 +42,22 @@ struct Buffers {
   }
 };
 
-TimeLine calibrate_clock_offset(bool is_sender, int peer, int tag,
-                                MPI_Comm comm) {
-  TimeLine clock;
-  for (int i = 0; i < clock_calibration_iters; i++) {
-    if (is_sender) {
-      double receiver_time = 0;
-      const double start = MPI_Wtime();
-      MPI_Send(nullptr, 0, MPI_BYTE, peer, tag, comm);
-      MPI_Recv(&receiver_time, 1, MPI_DOUBLE, peer, tag, comm,
-               MPI_STATUS_IGNORE);
-      const double end = MPI_Wtime();
-      clock.observe(start, receiver_time, end);
-    } else {
-      MPI_Recv(nullptr, 0, MPI_BYTE, peer, tag, comm, MPI_STATUS_IGNORE);
-      const double receiver_time = MPI_Wtime();
-      MPI_Send(&receiver_time, 1, MPI_DOUBLE, peer, tag, comm);
-    }
-  }
-  return clock;
+std::vector<ClockEdge> clock_edges(const Pattern &pattern) {
+  std::vector<ClockEdge> edges;
+  for (const auto &c : pattern.connections)
+    edges.emplace_back(c.sender, c.receiver);
+  return edges;
 }
-
-std::vector<TimeLine> calibrate(const Pattern &pattern, const Options &opts,
-                                int rank) {
-  const MPI_Comm comm = pattern.comm;
-  std::vector<TimeLine> offsets(pattern.outgoing.size());
-  MPI_Barrier(comm);
-  if (opts.mode == TrafficMode::one_to_one) {
-    const bool sender = !pattern.outgoing.empty();
-    const auto &c =
-        sender ? pattern.outgoing.front() : pattern.incoming.front();
-    const auto clock =
-        calibrate_clock_offset(sender, sender ? c.receiver : c.sender, 4, comm);
-    if (sender)
-      offsets.front() = clock;
-  } else {
-    // Only the two endpoints enter the exchange. Active ranks enter each stage
-    // barrier; disjoint one-to-one pairs above calibrate concurrently.
-    for (const auto &c : pattern.connections) {
-      if (rank == c.sender) {
-        const auto it = std::find_if(
-            pattern.outgoing.begin(), pattern.outgoing.end(),
-            [&](const Connection &local) { return local.id == c.id; });
-        offsets[it - pattern.outgoing.begin()] =
-            calibrate_clock_offset(true, c.receiver, 4, comm);
-      } else if (rank == c.receiver) {
-        calibrate_clock_offset(false, c.sender, 4, comm);
-      }
-      MPI_Barrier(comm);
-    }
+std::vector<TimeLine> calibrate(const Pattern &pattern,
+                                const ClockCalibrationPlan &plan) {
+  const std::vector<TimeLine> all = plan.calibrate();
+  std::vector<TimeLine> offsets;
+  for (const auto &c : pattern.outgoing) {
+    const auto it =
+        std::find_if(pattern.connections.begin(), pattern.connections.end(),
+                     [&](const Connection &edge) { return edge.id == c.id; });
+    offsets.push_back(all[it - pattern.connections.begin()]);
   }
-  MPI_Barrier(comm);
   return offsets;
 }
 
@@ -181,6 +151,15 @@ void exchange_timestamps(const Pattern &pattern, Buffers &buffers) {
 
 void run_profile(const Options &opts, int rank, int nranks, MPI_Comm comm) {
   Pattern pattern = make_pattern(opts, rank, nranks, comm);
+  ClockCalibrationPlan clock_plan(comm, clock_edges(pattern),
+                                  per_connection_clock,
+                                  clock_calibration_iters);
+  if (rank == 0)
+    std::cerr << "# Clock calibration: "
+              << (per_connection_clock ? "connection" : "node")
+              << "; rounds=" << clock_calibration_iters
+              << "; warmups=0; exchanges=" << clock_plan.exchange_count()
+              << "; stages=" << clock_plan.stage_count() << '\n';
   Buffers buffers(pattern, opts.window,
                   *std::max_element(opts.sizes.begin(), opts.sizes.end()));
   for (int size : opts.sizes) {
@@ -189,7 +168,7 @@ void run_profile(const Options &opts, int rank, int nranks, MPI_Comm comm) {
     buffers.prepare_timestamps(pattern, opts.window, iterations);
     std::vector<IterationTimes> times(pattern.outgoing.empty() ? 0
                                                                : iterations);
-    const auto before = calibrate(pattern, opts, rank);
+    const auto before = calibrate(pattern, clock_plan);
     // Warmups reuse iteration zero's timestamp slots; the first measured
     // iteration overwrites them without allocation or clearing in between.
     for (int i = 0; i < opts.warmup.for_size(size); i++)
@@ -199,7 +178,7 @@ void run_profile(const Options &opts, int rank, int nranks, MPI_Comm comm) {
       if (!times.empty())
         times[i] = t;
     }
-    const auto after = calibrate(pattern, opts, rank);
+    const auto after = calibrate(pattern, clock_plan);
     exchange_timestamps(pattern, buffers);
     record_measurements(times, buffers.outgoing_times, before, after,
                         opts.window, measured);
