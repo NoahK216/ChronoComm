@@ -28,6 +28,7 @@ struct Options {
   IterationSchedule iters = {1000, {}};
   IterationSchedule warmup = {100, {}};
   bool full = false;
+  bool csv = false;
   std::string graph_file;
 };
 
@@ -71,8 +72,3 @@ std::vector<Connection> make_connections(const Options &opts, int nranks);
 MPI_Comm make_active_comm(const Options &opts, MPI_Comm node_comm);
 
 Pattern make_pattern(const Options &opts, int rank, int nranks, MPI_Comm comm);
-
-void report_measurements(int size, const Options &opts, const Pattern &pattern,
-                         const std::vector<Moment> &offsets,
-                         const Measurements &measurements, std::ostream &out,
-                         int rank, int nranks);

@@ -1,6 +1,7 @@
 /* Noah Klein */
 #include "chronocomm_util.hpp"
 #include "clock_calibration.hpp"
+#include "report.hpp"
 #include "timeline.hpp"
 #include <mpi.h>
 
@@ -162,6 +163,8 @@ void run_profile(const Options &opts, int rank, int nranks, MPI_Comm comm) {
               << "; stages=" << clock_plan.stage_count() << '\n';
   Buffers buffers(pattern, opts.window,
                   *std::max_element(opts.sizes.begin(), opts.sizes.end()));
+  if (rank == 0 && opts.csv)
+    write_csv_header(std::cout);
   for (int size : opts.sizes) {
     const int iterations = opts.iters.for_size(size);
     Measurements measured(pattern.outgoing.size(), opts.window, iterations);

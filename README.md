@@ -155,6 +155,45 @@ Summary reports pool raw samples across connections for `clock_offset` and
 clock offset, sender posting time, and completion measurements. Endpoint lines
 show hostnames only; multiple connections may have identical hostname pairs.
 
+## CSV output
+
+`--csv` writes a CSV table to standard output and implies `--full` for every
+traffic mode. Diagnostics stay on standard error. For example:
+
+```sh
+srun -N 2 -n 8 ./chronocomm --csv --window 8 --sizes 64:1048576 > results.csv
+```
+
+There is one header per invocation, shared by all message sizes:
+
+```text
+mode,connections,window,size_bytes,connection_id,sender_rank,receiver_rank,sender_node,receiver_node,event,index,median_us,std_us,samples
+```
+
+Each measurement row identifies its P/W/S block, connection, and directed rank
+and node endpoints. Rank IDs refer to the active communicator, as in the text
+report; graph mode retains all launch ranks. Modes are `one-to-one`,
+`one-to-many`, `many-to-one`, or `graph`; built-in stars use rank 0 as the hub.
+Connection IDs follow the same order as the text report. Events are
+`clock_offset`, `all_posted`, and `idx`. Only `idx` has a nonempty, zero-based
+`index`. Median and sample standard deviation are in microseconds, written with
+enough significant digits to round-trip a double. Node names use standard CSV
+quoting, including doubled quotes inside quoted fields.
+
+`all_posted` belongs to the sender and covers its entire posting loop. Its
+measurement is repeated on each of that sender's connections; those rows are
+not independent posting samples. Clock offsets remain the two retained
+calibration anchors per connection, rather than all calibration exchanges.
+
+For graph ranks with no edges, an additional `event=node` row per size preserves
+the rank-to-node mapping in `sender_rank` and `sender_node`. Such rows retain
+mode/P/W/S and leave connection ID, receiver fields, index, and measurements
+empty. They are metadata, not samples.
+
+Read this format directly with a standard CSV reader. Keysight's ChronoComm
+loader currently accepts the text reports; CSV support will be added separately.
+Text output remains the default.
+
 The canonical Python loader supports summary and full output:
 
 ```python

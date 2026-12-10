@@ -14,8 +14,8 @@ endif
 
 LDFLAGS ?=
 
-COMMON_SOURCES = src/chronocomm_util.cpp
-HEADERS = src/chronocomm_util.hpp src/moment.hpp src/timeline.hpp src/clock_calibration.hpp .clock-calibration
+COMMON_SOURCES = src/chronocomm_util.cpp src/report.cpp
+HEADERS = src/report.hpp src/chronocomm_util.hpp src/moment.hpp src/timeline.hpp src/clock_calibration.hpp .clock-calibration
 
 all: chronocomm
 
@@ -23,6 +23,12 @@ chronocomm: src/chronocomm.cpp $(COMMON_SOURCES) $(HEADERS)
 	$(MPICXX) $(CPPFLAGS) $(CALIBRATION_CPPFLAGS) $(CXXFLAGS) $(filter %.cpp %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 test_traffic: tests/test_traffic.cpp $(COMMON_SOURCES) $(HEADERS)
+	$(MPICXX) $(CPPFLAGS) $(CALIBRATION_CPPFLAGS) $(CXXFLAGS) -Isrc $(filter %.cpp %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+
+test_report: tests/test_report.cpp $(COMMON_SOURCES) $(HEADERS)
+	$(MPICXX) $(CPPFLAGS) $(CALIBRATION_CPPFLAGS) $(CXXFLAGS) -Isrc $(filter %.cpp %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
+
+test_csv: tests/test_csv.cpp $(COMMON_SOURCES) $(HEADERS)
 	$(MPICXX) $(CPPFLAGS) $(CALIBRATION_CPPFLAGS) $(CXXFLAGS) -Isrc $(filter %.cpp %.c,$^) -o $@ $(LDFLAGS) $(LDLIBS)
 
 test_timeline: tests/test_timeline.cpp $(COMMON_SOURCES) src/chronocomm.cpp $(HEADERS)
@@ -34,12 +40,14 @@ test_chronocomm_mpi: tests/test_chronocomm_mpi.cpp $(COMMON_SOURCES) src/chronoc
 test_clock_calibration_mpi: tests/test_clock_calibration_mpi.cpp $(HEADERS)
 	$(MPICXX) $(CPPFLAGS) $(CALIBRATION_CPPFLAGS) $(CXXFLAGS) -Isrc $< -o $@ $(LDFLAGS) $(LDLIBS)
 
-check: test_traffic test_timeline
+check: test_traffic test_timeline test_csv test_report
 	./test_traffic
 	./test_timeline
+	./test_report
+	python3 tests/test_csv.py
 
 clean:
-	rm -f chronocomm test_traffic test_timeline test_chronocomm_mpi test_clock_calibration_mpi .clock-calibration
+	rm -f chronocomm test_traffic test_timeline test_csv test_report test_chronocomm_mpi test_clock_calibration_mpi .clock-calibration
 
 .PHONY: all check clean FORCE
 .DEFAULT_GOAL := all

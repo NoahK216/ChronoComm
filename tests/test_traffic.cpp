@@ -25,6 +25,8 @@ void rejects(const std::function<void()> &action) {
 }
 
 int main() {
+  const auto csv = options({"--csv"});
+  assert(csv.csv && csv.full);
   auto opts = options({});
   assert(opts.mode == TrafficMode::one_to_one && !opts.full);
   assert(std::string(mode_name(opts.mode)) == "One-to-One");

@@ -203,6 +203,7 @@ static IterationSchedule parse_iteration_arg(const std::string &arg,
             << "  --mode one-to-one|one-to-many|many-to-one|graph (default: "
                "one-to-one)\n"
             << "  --graph FILE Directed edges (sets graph mode)\n"
+            << "  --csv  CSV output (implies --full)\n"
             << "  -f, --full  Report each connection separately\n";
   std::exit(2);
 }
@@ -247,6 +248,9 @@ Options parse_options(int argc, char **argv, int rank) {
     } else if (arg == "--warmup") {
       opts.warmup = parse_iteration_arg("--warmup", need_value("--warmup"));
     } else if (arg == "-f" || arg == "--full") {
+      opts.full = true;
+    } else if (arg == "--csv") {
+      opts.csv = true;
       opts.full = true;
     } else if (arg == "--graph") {
       opts.graph_file = need_value("--graph");
@@ -365,178 +369,4 @@ Pattern make_pattern(const Options &opts, int rank, int nranks, MPI_Comm comm) {
   MPI_Allgather(node.data(), MPI_MAX_PROCESSOR_NAME, MPI_CHAR,
                 pattern.nodes.data(), MPI_MAX_PROCESSOR_NAME, MPI_CHAR, comm);
   return pattern;
-}
-
-struct Statistics {
-  double median = 0, stddev = 0, count = 0;
-};
-
-// Pool raw samples, never per-connection medians. Called only after
-// measurement.
-static Statistics summarize(const std::vector<const Moment *> &moments,
-                            int rank, int nranks, MPI_Comm comm) {
-  std::vector<double> local_samples;
-  double local[3] = {}, global[3] = {};
-  for (const Moment *m : moments) {
-    local[0] += m->sum;
-    local[1] += m->sum_sq;
-    local[2] += m->count;
-    if (m->samples_us.size() >
-        static_cast<size_t>(INT_MAX) - local_samples.size())
-      throw std::runtime_error("too many samples for pooled median");
-    local_samples.insert(local_samples.end(), m->samples_us.begin(),
-                         m->samples_us.end());
-  }
-  MPI_Reduce(local, global, 3, MPI_DOUBLE, MPI_SUM, 0, comm);
-  const int n = static_cast<int>(local_samples.size());
-  std::vector<int> counts(nranks), displacements(nranks);
-  MPI_Gather(&n, 1, MPI_INT, counts.data(), 1, MPI_INT, 0, comm);
-  std::vector<double> samples;
-  if (rank == 0) {
-    int total = 0;
-    for (int r = 0; r < nranks; ++r) {
-      if (counts[r] > INT_MAX - total)
-        throw std::runtime_error("pooled median exceeds MPI count limit");
-      displacements[r] = total;
-      total += counts[r];
-    }
-    samples.resize(total);
-  }
-  MPI_Gatherv(local_samples.data(), n, MPI_DOUBLE, samples.data(),
-              counts.data(), displacements.data(), MPI_DOUBLE, 0, comm);
-  Statistics result;
-  if (rank == 0 && !samples.empty()) {
-    auto middle = samples.begin() + samples.size() / 2;
-    std::nth_element(samples.begin(), middle, samples.end());
-    result.median =
-        samples.size() % 2
-            ? *middle
-            : 0.5 * *middle + 0.5 * *std::max_element(samples.begin(), middle);
-    result.count = global[2];
-    result.stddev =
-        global[2] > 1
-            ? std::sqrt(std::max(
-                  0.0, (global[1] - global[0] * global[0] / global[2]) /
-                           (global[2] - 1)))
-            : 0;
-  }
-  return result;
-}
-
-static void print_event(std::ostream &out, const std::string &name,
-                        Statistics stats) {
-  char line[256];
-  const int n = std::snprintf(
-      line, sizeof(line), "%-12s %12.3f %12.3f %10llu\n", name.c_str(),
-      stats.median, stats.stddev, static_cast<unsigned long long>(stats.count));
-  if (n > 0)
-    out.write(line, n);
-}
-
-void report_measurements(int size, const Options &opts, const Pattern &pattern,
-                         const std::vector<Moment> &offsets,
-                         const Measurements &measurements, std::ostream &out,
-                         int rank, int nranks) {
-  const MPI_Comm comm = pattern.comm;
-  if (rank == 0) {
-    out << "# [ " << mode_name(opts.mode)
-        << " ] [ Connections: " << pattern.connections.size()
-        << " ] [ Window: " << opts.window << " ] [ Size: " << size << " ]\n";
-    if (opts.mode == TrafficMode::graph) {
-      out << "# Mode: graph Order: message-major\n";
-      for (int r = 0; r < nranks; ++r)
-        out << "# Rank " << r
-            << " Node: " << pattern.nodes.data() + r * MPI_MAX_PROCESSOR_NAME
-            << '\n';
-    } else if (opts.mode != TrafficMode::one_to_one) {
-      out << "# Mode: "
-          << (opts.mode == TrafficMode::one_to_many ? "one-to-many"
-                                                    : "many-to-one")
-          << " Root: 0 Order: message-major\n";
-    }
-    // Summary comparisons also need physical node pairs for baseline lookup.
-    if (opts.full || opts.mode != TrafficMode::graph) {
-      for (size_t i = 0; i < pattern.connections.size(); i++) {
-        if (opts.mode == TrafficMode::graph) {
-          const auto &c = pattern.connections[i];
-          out << "# Connection " << c.id << " Sender: " << c.sender
-              << " Receiver: " << c.receiver << '\n';
-          continue;
-        }
-        const char *sender =
-            pattern.nodes.data() +
-            (pattern.connections[i].sender * MPI_MAX_PROCESSOR_NAME);
-        const char *receiver =
-            pattern.nodes.data() +
-            (pattern.connections[i].receiver * MPI_MAX_PROCESSOR_NAME);
-        out << "# Conn " << i << ": [" << sender << ", " << receiver << "]\n";
-      }
-    }
-    out << "# Event        Median (us)     STD (us)   Samples\n";
-  }
-
-  if (!opts.full) {
-    std::vector<const Moment *> local;
-    for (const auto &m : offsets)
-      local.push_back(&m);
-    const auto clock = summarize(local, rank, nranks, comm);
-    local.clear();
-    if (!pattern.outgoing.empty())
-      local.push_back(&measurements.posted);
-    const auto posted = summarize(local, rank, nranks, comm);
-    if (rank == 0) {
-      print_event(out, "clock_offset", clock);
-      print_event(out, "all_posted", posted);
-    }
-    for (int i = 0; i < opts.window; ++i) {
-      local.clear();
-      for (size_t c = 0; c < pattern.outgoing.size(); ++c)
-        local.push_back(&measurements.completion[c * opts.window + i]);
-      const auto stats = summarize(local, rank, nranks, comm);
-      if (rank == 0)
-        print_event(out, "idx " + std::to_string(i), stats);
-    }
-  } else {
-    // Every slot has exactly one owner. This is collection, not pooling
-    // medians.
-    const int width = opts.window;
-    const size_t connection_fields =
-        pattern.connections.size() * (width + 1) * 3;
-    const size_t fields = connection_fields + static_cast<size_t>(nranks) * 3;
-    if (fields > INT_MAX)
-      throw std::runtime_error("report exceeds MPI count limit");
-    std::vector<double> local(fields, 0), gathered(fields, 0);
-    auto pack = [&](size_t slot, const Moment &m) {
-      local[slot] = m.median();
-      local[slot + 1] = m.stddev();
-      local[slot + 2] = m.count;
-    };
-    for (size_t c = 0; c < pattern.outgoing.size(); ++c) {
-      const size_t base =
-          static_cast<size_t>(pattern.outgoing[c].id) * (width + 1) * 3;
-      pack(base, offsets[c]);
-      for (int i = 0; i < opts.window; ++i)
-        pack(base + (i + 1) * 3, measurements.completion[c * width + i]);
-    }
-    if (!pattern.outgoing.empty())
-      pack(connection_fields + rank * 3, measurements.posted);
-    MPI_Reduce(local.data(), gathered.data(), static_cast<int>(fields),
-               MPI_DOUBLE, MPI_SUM, 0, comm);
-    if (rank == 0) {
-      auto get = [&](size_t slot) {
-        return Statistics{gathered[slot], gathered[slot + 1],
-                          gathered[slot + 2]};
-      };
-      for (const auto &c : pattern.connections) {
-        const size_t base = static_cast<size_t>(c.id) * (width + 1) * 3;
-        out << "# [ Connection " << c.id << " ]\n";
-        print_event(out, "clock_offset", get(base));
-        print_event(out, "all_posted", get(connection_fields + c.sender * 3));
-        for (int i = 0; i < opts.window; ++i)
-          print_event(out, "idx " + std::to_string(i), get(base + (i + 1) * 3));
-      }
-    }
-  }
-  if (rank == 0)
-    out << '\n';
 }

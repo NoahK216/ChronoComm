@@ -4,6 +4,8 @@ compile_commands.json
 chronocomm
 
 test_traffic
+test_csv
+test_report
 test_timeline
 test_chronocomm_mpi
 
