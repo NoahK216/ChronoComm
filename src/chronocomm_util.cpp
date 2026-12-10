@@ -194,23 +194,22 @@ static IterationSchedule parse_iteration_arg(const std::string &arg,
 /* API */
 
 [[noreturn]] void usage(const char *argv0) {
-  std::cerr
-      << "Usage: " << argv0 << " [options]\n"
-      << "  --sizes [MIN]:MAX[:INCR]\n"
-      << "          N selects only N; bounds may use BASE^EXP\n"
-      << "  --window N\n"
-      << "  --iters N|MAX:COUNT[,MAX:COUNT...]\n"
-      << "  --warmup N|MAX:COUNT[,MAX:COUNT...]\n"
-      << "  --mode one-to-one|one-to-many|many-to-one|graph (default: "
-         "one-to-one)\n"
-      << "  --root R  Hub node for star modes (default: 0; first rank is hub)\n"
-      << "  --graph FILE  Directed edges: sender receiver\n"
-      << "  -f, --full  Report each connection separately\n";
+  std::cerr << "Usage: " << argv0 << " [options]\n"
+            << "  --sizes [MIN]:MAX[:INCR]\n"
+            << "          N selects only N; bounds may use BASE^EXP\n"
+            << "  --window N\n"
+            << "  --iters N|MAX:COUNT[,MAX:COUNT...]\n"
+            << "  --warmup N|MAX:COUNT[,MAX:COUNT...]\n"
+            << "  --mode one-to-one|one-to-many|many-to-one|graph (default: "
+               "one-to-one)\n"
+            << "  --graph FILE Directed edges (sets graph mode)\n"
+            << "  -f, --full  Report each connection separately\n";
   std::exit(2);
 }
 
 Options parse_options(int argc, char **argv, int rank) {
   Options opts;
+  bool mode_explicit = false;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     auto need_value = [&](const char *name) -> const char * {
@@ -229,6 +228,7 @@ Options parse_options(int argc, char **argv, int rank) {
     } else if (arg == "--sizes") {
       opts.sizes = parse_message_sizes(need_value("--sizes"));
     } else if (arg == "--mode") {
+      mode_explicit = true;
       const std::string mode = need_value("--mode");
       if (mode == "one-to-one")
         opts.mode = TrafficMode::one_to_one;
@@ -240,8 +240,6 @@ Options parse_options(int argc, char **argv, int rank) {
         opts.mode = TrafficMode::graph;
       else
         throw std::runtime_error("unknown traffic mode: " + mode);
-    } else if (arg == "--root") {
-      opts.root = parse_nonnegative_int_arg("--root", need_value("--root"));
     } else if (arg == "--window") {
       opts.window = parse_int_arg("--window", need_value("--window"));
     } else if (arg == "--iters") {
@@ -252,17 +250,17 @@ Options parse_options(int argc, char **argv, int rank) {
       opts.full = true;
     } else if (arg == "--graph") {
       opts.graph_file = need_value("--graph");
-      opts.mode = TrafficMode::graph;
+      if (!mode_explicit)
+        opts.mode = TrafficMode::graph;
     } else {
       throw std::runtime_error("unknown argument: " + arg);
     }
   }
-  if (opts.mode == TrafficMode::one_to_one && opts.root != 0) {
-    throw std::runtime_error("--root applies only to star modes");
+  if (opts.mode == TrafficMode::graph) {
+    if (opts.graph_file.empty())
+      throw std::runtime_error("graph mode requires --graph");
+    opts.full = true;
   }
-  if (opts.mode == TrafficMode::graph &&
-      (opts.graph_file.empty() || !opts.full || opts.root))
-    throw std::runtime_error("graph mode requires --graph, --full and root 0");
   if (!opts.graph_file.empty() && opts.mode != TrafficMode::graph)
     throw std::runtime_error("--graph conflicts with --mode");
   return opts;
@@ -315,24 +313,18 @@ std::vector<Connection> make_connections(const Options &opts, int nranks) {
     for (int i = 0; i < nranks / 2; ++i)
       connections.push_back({i, i, i + nranks / 2});
   } else {
-    if (opts.root >= nranks)
-      throw std::runtime_error("--root is outside the rank range");
-    for (int peer = 0; peer < nranks; ++peer) {
-      if (peer == opts.root)
-        continue;
+    for (int peer = 1; peer < nranks; ++peer) {
       const bool fanout = opts.mode == TrafficMode::one_to_many;
       connections.push_back({static_cast<int>(connections.size()),
-                             fanout ? opts.root : peer,
-                             fanout ? peer : opts.root});
+                             fanout ? 0 : peer, fanout ? peer : 0});
     }
   }
   return connections;
 }
 
-MPI_Comm make_active_comm(Options &opts, MPI_Comm node_comm) {
-  int rank, nranks;
+MPI_Comm make_active_comm(const Options &opts, MPI_Comm node_comm) {
+  int rank;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-  MPI_Comm_size(MPI_COMM_WORLD, &nranks);
   MPI_Comm active = MPI_COMM_NULL;
   if (opts.mode == TrafficMode::one_to_one || opts.mode == TrafficMode::graph) {
     MPI_Comm_dup(MPI_COMM_WORLD, &active);
@@ -340,28 +332,14 @@ MPI_Comm make_active_comm(Options &opts, MPI_Comm node_comm) {
   }
   int leader = rank;
   MPI_Allreduce(&rank, &leader, 1, MPI_INT, MPI_MIN, node_comm);
-  std::vector<int> leaders(nranks);
-  MPI_Allgather(&leader, 1, MPI_INT, leaders.data(), 1, MPI_INT,
-                MPI_COMM_WORLD);
-  std::sort(leaders.begin(), leaders.end());
-  leaders.erase(std::unique(leaders.begin(), leaders.end()), leaders.end());
-  if (opts.root >= static_cast<int>(leaders.size()))
-    throw std::runtime_error("--root is outside the node range");
-  const int hub_node = leaders[opts.root];
-  int remote = leader != hub_node;
+  int remote = leader != 0;
   int peers = 0;
   MPI_Allreduce(&remote, &peers, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
   if (peers == 0)
     throw std::runtime_error("star modes need at least two nodes");
-  const bool participating = remote || rank == hub_node;
+  const bool participating = remote || rank == 0;
   MPI_Comm_split(MPI_COMM_WORLD, participating ? 0 : MPI_UNDEFINED, rank,
                  &active);
-  if (participating) {
-    int active_rank;
-    MPI_Comm_rank(active, &active_rank);
-    int hub = rank == hub_node ? active_rank : -1;
-    MPI_Allreduce(&hub, &opts.root, 1, MPI_INT, MPI_MAX, active);
-  }
   return active;
 }
 
@@ -474,7 +452,7 @@ void report_measurements(int size, const Options &opts, const Pattern &pattern,
       out << "# Mode: "
           << (opts.mode == TrafficMode::one_to_many ? "one-to-many"
                                                     : "many-to-one")
-          << " Root: " << opts.root << " Order: message-major\n";
+          << " Root: 0 Order: message-major\n";
     }
     // Summary comparisons also need physical node pairs for baseline lookup.
     if (opts.full || opts.mode != TrafficMode::graph) {

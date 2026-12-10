@@ -55,24 +55,29 @@ int main(int argc, char **argv) {
         }
     }
     // Nothing has been returned to senders during payload collection.
-    assert(std::all_of(buffers.outgoing_times.begin(), buffers.outgoing_times.end(),
+    assert(std::all_of(buffers.outgoing_times.begin(),
+                       buffers.outgoing_times.end(),
                        [](double t) { return t == 0; }));
     exchange_timestamps(pattern, buffers);
     // Compare every raw timestamp with its receiver's retained block. This
-    // detects connection, iteration, and index permutations in batched feedback.
+    // detects connection, iteration, and index permutations in batched
+    // feedback.
     for (const auto &edge : pattern.connections) {
       std::vector<double> expected(2 * window);
       if (rank == edge.receiver) {
-        const auto it = std::find_if(pattern.incoming.begin(), pattern.incoming.end(),
-                                    [&](const Connection &c) { return c.id == edge.id; });
+        const auto it =
+            std::find_if(pattern.incoming.begin(), pattern.incoming.end(),
+                         [&](const Connection &c) { return c.id == edge.id; });
         std::copy_n(buffers.incoming_times.begin() +
                         (it - pattern.incoming.begin()) * 2 * window,
                     2 * window, expected.begin());
       }
-      MPI_Bcast(expected.data(), 2 * window, MPI_DOUBLE, edge.receiver, pattern.comm);
+      MPI_Bcast(expected.data(), 2 * window, MPI_DOUBLE, edge.receiver,
+                pattern.comm);
       if (rank == edge.sender) {
-        const auto it = std::find_if(pattern.outgoing.begin(), pattern.outgoing.end(),
-                                    [&](const Connection &c) { return c.id == edge.id; });
+        const auto it =
+            std::find_if(pattern.outgoing.begin(), pattern.outgoing.end(),
+                         [&](const Connection &c) { return c.id == edge.id; });
         assert(std::equal(expected.begin(), expected.end(),
                           buffers.outgoing_times.begin() +
                               (it - pattern.outgoing.begin()) * 2 * window));
@@ -80,7 +85,8 @@ int main(int argc, char **argv) {
     }
     std::vector<TimeLine> before(pattern.outgoing.size(), {0, -1e6, 0});
     std::vector<TimeLine> after(pattern.outgoing.size(), {0, 1e12, 0});
-    record_measurements(times, buffers.outgoing_times, before, after, window, measured);
+    record_measurements(times, buffers.outgoing_times, before, after, window,
+                        measured);
     for (const auto &m : measured.completion)
       assert(m.count == 2);
   }
@@ -112,7 +118,8 @@ int main(int argc, char **argv) {
       Measurements measured(pattern.outgoing.size(), opts.window, 1);
       Buffers buffers(pattern, opts.window, 1);
       buffers.prepare_timestamps(pattern, opts.window, 1);
-      ClockCalibrationPlan clock_plan(pattern.comm,clock_edges(pattern),per_connection_clock);
+      ClockCalibrationPlan clock_plan(pattern.comm, clock_edges(pattern),
+                                      per_connection_clock);
       const auto before = calibrate(pattern, clock_plan);
       const auto times = run_iteration(1, opts, pattern, buffers, 0);
       const auto after = calibrate(pattern, clock_plan);
@@ -166,183 +173,168 @@ int main(int argc, char **argv) {
                std::string::npos;
   }
   assert(rejected);
-  invalid.root = world_size;
-  rejected = false;
-  try {
-    make_active_comm(invalid, MPI_COMM_WORLD);
-  } catch (const std::runtime_error &error) {
-    rejected = std::string(error.what()).find("outside the node range") !=
-               std::string::npos;
-  }
-  assert(rejected);
   // Four ranks simulate two nodes with two ranks each; three ranks simulate
   // three nodes with one rank each. Exercise the production communicator split.
   MPI_Comm local;
   MPI_Comm_split(MPI_COMM_WORLD, world_size == 4 ? world_rank / 2 : world_rank,
                  world_rank, &local);
   for (auto mode : {TrafficMode::one_to_many, TrafficMode::many_to_one}) {
-    for (int root = 0; root < (world_size == 4 ? 2 : world_size); ++root) {
-      for (int window : {1, 3, 32}) {
-        Options opts;
-        opts.mode = mode;
-        opts.root = root;
-        opts.window = window;
-        MPI_Comm active = make_active_comm(opts, local);
-        const bool expected_active =
-            world_size != 4 || world_rank / 2 != root || world_rank == root * 2;
-        assert((active != MPI_COMM_NULL) == expected_active);
-        assert(world_rank != 0 || expected_active);
-        if (!expected_active)
-          continue;
-        MPI_Comm_rank(active, &rank);
-        MPI_Comm_size(active, &nranks);
-        assert(nranks == 3);
-        assert(opts.root == (world_size == 4 ? root * 2 : root));
-        auto pattern = make_pattern(opts, rank, nranks, active);
-        assert(pattern.connections.size() == 2);
-        for (const auto &c : pattern.connections) {
-          assert(c.sender != c.receiver);
-          assert((mode == TrafficMode::one_to_many ? c.sender : c.receiver) ==
-                 opts.root);
-        }
-        constexpr int bytes = 17;
-        Buffers buffers(pattern, window, bytes);
-        Measurements measured(pattern.outgoing.size(), window, 2);
-        buffers.prepare_timestamps(pattern, window, 2);
-        std::vector<IterationTimes> times(2);
-        ClockCalibrationPlan clock_plan(pattern.comm,clock_edges(pattern),per_connection_clock);
-        const auto calibrated = calibrate(pattern, clock_plan);
-        for (const auto &m : calibrated)
-          assert(std::isfinite(m.rtt_s) && m.rtt_s >= 0);
-        // Different payloads distinguish connections, message indices, and
-        // rounds.
-        for (int round = 0; round < 2; ++round) {
-          for (size_t c = 0; c < pattern.outgoing.size(); ++c) {
-            for (int i = 0; i < window; ++i) {
-              const char value = static_cast<char>(
-                  1 + pattern.outgoing[c].id * 32 + i + round * 64);
-              auto begin = buffers.send.begin() + (c * window + i) * bytes;
-              std::fill(begin, begin + bytes, value);
-            }
-          }
-          times[round] = run_iteration(bytes, opts, pattern, buffers, round);
-          for (size_t c = 0; c < pattern.incoming.size(); ++c) {
-            for (int i = 0; i < window; ++i) {
-              const char expected = static_cast<char>(
-                  1 + pattern.incoming[c].id * 32 + i + round * 64);
-              auto begin = buffers.receive.begin() + (c * window + i) * bytes;
-              assert(std::all_of(begin, begin + bytes,
-                                 [&](char b) { return b == expected; }));
-            }
-          }
-        }
-        const auto after = calibrate(pattern, clock_plan);
-        exchange_timestamps(pattern, buffers);
-        for (size_t c = 0; c < calibrated.size(); ++c) {
-          assert(after[c].timestamp_s > calibrated[c].timestamp_s);
-          for (int round = 0; round < 2; ++round)
-            for (int i = 0; i < window; ++i) {
-              const auto t = buffers.outgoing_times[(c * 2 + round) * window + i];
-              assert(t >= calibrated[c].timestamp_s &&
-                     t <= after[c].timestamp_s);
-            }
-        }
-        record_measurements(times, buffers.outgoing_times, calibrated, after,
-                            window, measured);
-        assert(measured.posted.count == (pattern.outgoing.empty() ? 0 : 2));
-        for (const auto &m : measured.completion)
-          assert(m.count == 2);
-
-        // Known samples distinguish exact pooling from averaging medians,
-        // and exercise multiple connections owned by a non-reporting rank.
-        Measurements fixture(pattern.outgoing.size(), window, 3);
-        auto clocks = moments(pattern.outgoing.size(), 3);
-        const double samples[2][3] = {{1, 2, 100}, {10, 11, 12}};
-        if (!pattern.outgoing.empty()) {
-          for (double value : {2., 4., 6.})
-            fixture.posted.add_us(value);
-        }
-        for (size_t c = 0; c < pattern.outgoing.size(); ++c) {
-          const int id = pattern.outgoing[c].id;
-          for (double value : samples[id]) {
-            clocks[c].add_us(value - 20);
-            for (int i = 0; i < window; ++i)
-              fixture.completion[c * window + i].add_us(value + i);
-          }
-        }
-        std::ostringstream summary;
-        report_measurements(bytes, opts, pattern, clocks, fixture, summary,
-                            rank, nranks);
-        if (rank == 0) {
-          std::istringstream lines(summary.str());
-          std::string line;
-          int count = 0;
-          while (std::getline(lines, line)) {
-            if (line.empty() || line[0] == '#')
-              continue;
-            std::istringstream fields(line);
-            std::string event;
-            double median, sd;
-            unsigned long long n;
-            fields >> event;
-            if (event == "idx") {
-              int i;
-              fields >> i >> median >> sd >> n;
-              assert(median == 10.5 + i && n == 6);
-              assert(std::abs(sd - 38.17678177461619) < 0.002);
-              ++count;
-            } else {
-              fields >> median >> sd >> n;
-              if (event == "clock_offset")
-                assert(median == -9.5 && n == 6);
-              else
-                assert(median == 4 &&
-                       n == (mode == TrafficMode::one_to_many ? 3 : 6));
-            }
-          }
-          assert(count == window);
-        }
-        opts.full = true;
-        std::ostringstream full;
-        report_measurements(bytes, opts, pattern, clocks, fixture, full, rank,
-                            nranks);
-        if (rank == 0) {
-          assert(full.str().find("# [ Connection 0 ]") != std::string::npos);
-          assert(full.str().find("# [ Connection 1 ]") != std::string::npos);
-          std::istringstream rows(full.str());
-          std::string line;
-          int connection = -1, sender_rows = 0, completions = 0;
-          while (std::getline(rows, line)) {
-            if (line.rfind("# [ Connection ", 0) == 0)
-              connection = std::stoi(line.substr(15));
-            if (line.empty() || line[0] == '#')
-              continue;
-            std::istringstream fields(line);
-            std::string event;
-            double median, sd;
-            unsigned long long n;
-            fields >> event;
-            if (event == "idx") {
-              int i;
-              fields >> i >> median >> sd >> n;
-              assert(median == (connection == 0 ? 2 : 11) + i && n == 3);
-              ++completions;
-            } else {
-              fields >> median >> sd >> n;
-              assert(n == 3);
-              if (event == "clock_offset")
-                assert(median == (connection == 0 ? -18 : -9));
-              else {
-                assert(median == 4);
-                ++sender_rows;
-              }
-            }
-          }
-          assert(completions == 2 * window);
-          assert(sender_rows == 2);
-        }
-        MPI_Comm_free(&active);
+    for (int window : {1, 3, 32}) {
+      Options opts;
+      opts.mode = mode;
+      opts.window = window;
+      MPI_Comm active = make_active_comm(opts, local);
+      const bool expected_active = world_size != 4 || world_rank != 1;
+      assert((active != MPI_COMM_NULL) == expected_active);
+      assert(world_rank != 0 || expected_active);
+      if (!expected_active)
+        continue;
+      MPI_Comm_rank(active, &rank);
+      MPI_Comm_size(active, &nranks);
+      assert(nranks == 3);
+      auto pattern = make_pattern(opts, rank, nranks, active);
+      assert(pattern.connections.size() == 2);
+      for (const auto &c : pattern.connections) {
+        assert(c.sender != c.receiver);
+        assert((mode == TrafficMode::one_to_many ? c.sender : c.receiver) == 0);
       }
+      constexpr int bytes = 17;
+      Buffers buffers(pattern, window, bytes);
+      Measurements measured(pattern.outgoing.size(), window, 2);
+      buffers.prepare_timestamps(pattern, window, 2);
+      std::vector<IterationTimes> times(2);
+      ClockCalibrationPlan clock_plan(pattern.comm, clock_edges(pattern),
+                                      per_connection_clock);
+      const auto calibrated = calibrate(pattern, clock_plan);
+      for (const auto &m : calibrated)
+        assert(std::isfinite(m.rtt_s) && m.rtt_s >= 0);
+      // Different payloads distinguish connections, message indices, and
+      // rounds.
+      for (int round = 0; round < 2; ++round) {
+        for (size_t c = 0; c < pattern.outgoing.size(); ++c) {
+          for (int i = 0; i < window; ++i) {
+            const char value = static_cast<char>(
+                1 + pattern.outgoing[c].id * 32 + i + round * 64);
+            auto begin = buffers.send.begin() + (c * window + i) * bytes;
+            std::fill(begin, begin + bytes, value);
+          }
+        }
+        times[round] = run_iteration(bytes, opts, pattern, buffers, round);
+        for (size_t c = 0; c < pattern.incoming.size(); ++c) {
+          for (int i = 0; i < window; ++i) {
+            const char expected = static_cast<char>(
+                1 + pattern.incoming[c].id * 32 + i + round * 64);
+            auto begin = buffers.receive.begin() + (c * window + i) * bytes;
+            assert(std::all_of(begin, begin + bytes,
+                               [&](char b) { return b == expected; }));
+          }
+        }
+      }
+      const auto after = calibrate(pattern, clock_plan);
+      exchange_timestamps(pattern, buffers);
+      for (size_t c = 0; c < calibrated.size(); ++c) {
+        assert(after[c].timestamp_s > calibrated[c].timestamp_s);
+        for (int round = 0; round < 2; ++round)
+          for (int i = 0; i < window; ++i) {
+            const auto t = buffers.outgoing_times[(c * 2 + round) * window + i];
+            assert(t >= calibrated[c].timestamp_s && t <= after[c].timestamp_s);
+          }
+      }
+      record_measurements(times, buffers.outgoing_times, calibrated, after,
+                          window, measured);
+      assert(measured.posted.count == (pattern.outgoing.empty() ? 0 : 2));
+      for (const auto &m : measured.completion)
+        assert(m.count == 2);
+
+      // Known samples distinguish exact pooling from averaging medians,
+      // and exercise multiple connections owned by a non-reporting rank.
+      Measurements fixture(pattern.outgoing.size(), window, 3);
+      auto clocks = moments(pattern.outgoing.size(), 3);
+      const double samples[2][3] = {{1, 2, 100}, {10, 11, 12}};
+      if (!pattern.outgoing.empty()) {
+        for (double value : {2., 4., 6.})
+          fixture.posted.add_us(value);
+      }
+      for (size_t c = 0; c < pattern.outgoing.size(); ++c) {
+        const int id = pattern.outgoing[c].id;
+        for (double value : samples[id]) {
+          clocks[c].add_us(value - 20);
+          for (int i = 0; i < window; ++i)
+            fixture.completion[c * window + i].add_us(value + i);
+        }
+      }
+      std::ostringstream summary;
+      report_measurements(bytes, opts, pattern, clocks, fixture, summary, rank,
+                          nranks);
+      if (rank == 0) {
+        std::istringstream lines(summary.str());
+        std::string line;
+        int count = 0;
+        while (std::getline(lines, line)) {
+          if (line.empty() || line[0] == '#')
+            continue;
+          std::istringstream fields(line);
+          std::string event;
+          double median, sd;
+          unsigned long long n;
+          fields >> event;
+          if (event == "idx") {
+            int i;
+            fields >> i >> median >> sd >> n;
+            assert(median == 10.5 + i && n == 6);
+            assert(std::abs(sd - 38.17678177461619) < 0.002);
+            ++count;
+          } else {
+            fields >> median >> sd >> n;
+            if (event == "clock_offset")
+              assert(median == -9.5 && n == 6);
+            else
+              assert(median == 4 &&
+                     n == (mode == TrafficMode::one_to_many ? 3 : 6));
+          }
+        }
+        assert(count == window);
+      }
+      opts.full = true;
+      std::ostringstream full;
+      report_measurements(bytes, opts, pattern, clocks, fixture, full, rank,
+                          nranks);
+      if (rank == 0) {
+        assert(full.str().find("# [ Connection 0 ]") != std::string::npos);
+        assert(full.str().find("# [ Connection 1 ]") != std::string::npos);
+        std::istringstream rows(full.str());
+        std::string line;
+        int connection = -1, sender_rows = 0, completions = 0;
+        while (std::getline(rows, line)) {
+          if (line.rfind("# [ Connection ", 0) == 0)
+            connection = std::stoi(line.substr(15));
+          if (line.empty() || line[0] == '#')
+            continue;
+          std::istringstream fields(line);
+          std::string event;
+          double median, sd;
+          unsigned long long n;
+          fields >> event;
+          if (event == "idx") {
+            int i;
+            fields >> i >> median >> sd >> n;
+            assert(median == (connection == 0 ? 2 : 11) + i && n == 3);
+            ++completions;
+          } else {
+            fields >> median >> sd >> n;
+            assert(n == 3);
+            if (event == "clock_offset")
+              assert(median == (connection == 0 ? -18 : -9));
+            else {
+              assert(median == 4);
+              ++sender_rows;
+            }
+          }
+        }
+        assert(completions == 2 * window);
+        assert(sender_rows == 2);
+      }
+      MPI_Comm_free(&active);
     }
   }
   MPI_Comm_free(&local);

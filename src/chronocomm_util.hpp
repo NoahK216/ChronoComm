@@ -28,7 +28,6 @@ struct Options {
   IterationSchedule iters = {1000, {}};
   IterationSchedule warmup = {100, {}};
   bool full = false;
-  int root = 0;
   std::string graph_file;
 };
 
@@ -68,10 +67,8 @@ Options parse_options(int argc, char **argv, int rank);
 std::vector<Connection> make_connections(const Options &opts, int nranks);
 
 // Collective on WORLD; node_comm groups ranks on the same node. Returns an
-// owned communicator (NULL for inactive ranks). opts.root selects a node
-// ordered by its first world rank, and is remapped to that hub rank in the
-// result.
-MPI_Comm make_active_comm(Options &opts, MPI_Comm node_comm);
+// owned communicator (NULL for inactive ranks).
+MPI_Comm make_active_comm(const Options &opts, MPI_Comm node_comm);
 
 Pattern make_pattern(const Options &opts, int rank, int nranks, MPI_Comm comm);
 

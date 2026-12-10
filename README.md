@@ -25,19 +25,19 @@ With N nodes and T ranks per node:
 | `one-to-many` | hub sends to every remote rank | `P = (N - 1) * T` |
 | `many-to-one` | every remote rank sends to hub | `P = (N - 1) * T` |
 
-`--root R` selects the zero-based hub node (default `0`), ordered by each node's first
-world rank. The first rank on that node is the hub, so world rank 0 always
-participates. `--window W` means **W messages per
+Star modes always use world rank 0 as the hub. Use graph input to select a
+different root rank. `--window W` means **W messages per
 connection**, with `W >= 1`. Each iteration transfers `P*W*S` bytes;
 the hub handles `P*W` payload requests. Star messages are posted in message-index
 order, then ascending peer-rank order. The first peer therefore always has
-posting priority; rotate the hub or repeat experiments to examine rank effects.
+posting priority; use graph input to rotate the hub or repeat experiments to
+examine rank effects.
 
 For example, inside a suitable four-node allocation:
 
 ```sh
 srun -N 4 -n 32 --ntasks-per-node=8 --cpu-bind=cores ./chronocomm \
-  --mode one-to-many --root 0 --window 8 --sizes 64:1048576 --full
+  --mode one-to-many --window 8 --sizes 64:1048576 --full
 ```
 
 To sweep node count with a fixed connection count, submit from this directory
@@ -186,16 +186,19 @@ validation; a single-host launch of a star is deliberately rejected.
 
 The MPI regression executable (`make test_chronocomm_mpi`, then
 `mpiexec -n 3 ./test_chronocomm_mpi` with the matching MPI installation) checks
-payload identity for every connection/index over repeated rounds, rotated hubs,
+payload identity for every connection/index over repeated rounds,
 `W=1,3,32`, exact pooled statistics, per-sender ownership, and rejection of a star with no remote nodes. A four-rank run additionally tests
 two simulated nodes with two ranks each, including exclusion of the other hub-node rank,
-root remapping, calibration, and both reporting modes. Its routing fixtures simulate placement so it also runs
+the rank-0 hub, calibration, and both reporting modes. Its routing fixtures simulate placement so it also runs
 locally; this does not replace a real multi-node benchmark run.
 
 
 ## Directed graphs
 
-`--mode graph --graph FILE --full` uses one directed edge per line:
+`--graph FILE` selects graph mode and defaults to full output; `--full` is
+optional. An explicit `--mode graph` is also accepted. Combining `--graph`
+with another explicit mode is rejected regardless of argument order. The file
+uses one directed edge per line:
 
 ```text
 # sender receiver
@@ -213,7 +216,7 @@ explicit sender/receiver ranks for every edge.
 
 ```sh
 srun -N 3 -n 3 --ntasks-per-node=1 ./chronocomm \
-  --graph cycle.edges --full --window 8 --sizes 64:1048576
+  --graph cycle.edges --window 8 --sizes 64:1048576
 ```
 
 The loader retains graph edges in `result.connections` and measurements in

@@ -26,7 +26,7 @@ void rejects(const std::function<void()> &action) {
 
 int main() {
   auto opts = options({});
-  assert(opts.mode == TrafficMode::one_to_one && opts.root == 0 && !opts.full);
+  assert(opts.mode == TrafficMode::one_to_one && !opts.full);
   assert(std::string(mode_name(opts.mode)) == "One-to-One");
   auto pairs = make_connections(opts, 6);
   assert(pairs.size() == 3);
@@ -43,24 +43,19 @@ int main() {
     rejects([&] { make_connections(pair_opts, 3); });
   }
   for (const auto &mode : {"one-to-many", "many-to-one"}) {
-    for (int root = 0; root < 4; ++root) {
-      opts = options({"--mode", mode, "--root", std::to_string(root),
-                      "--window", "32", "-f"});
-      assert(opts.full && opts.window == 32);
-      auto star = make_connections(opts, 4);
-      assert(star.size() == 3);
-      int leaf = 0;
-      for (const auto &c : star) {
-        if (leaf == root)
-          ++leaf;
-        assert(c.sender != c.receiver);
-        if (opts.mode == TrafficMode::one_to_many)
-          assert(c.sender == root && c.receiver == leaf);
-        else
-          assert(c.sender == leaf && c.receiver == root);
-        ++leaf;
-      }
+    opts = options({"--mode", mode, "--window", "32", "-f"});
+    assert(opts.full && opts.window == 32);
+    auto star = make_connections(opts, 4);
+    assert(star.size() == 3);
+    for (int i = 0; i < 3; ++i) {
+      assert(star[i].id == i);
+      if (opts.mode == TrafficMode::one_to_many)
+        assert(star[i].sender == 0 && star[i].receiver == i + 1);
+      else
+        assert(star[i].sender == i + 1 && star[i].receiver == 0);
     }
+    rejects([&] { options({"--mode", mode, "--root", "0"}); });
+    rejects([&] { options({"--mode", mode, "--root", "1"}); });
   }
   // Two ranks give one connection; fan-in reverses its direction.
   for (const auto &mode : {"one-to-one", "one-to-many", "many-to-one"}) {
@@ -80,17 +75,50 @@ int main() {
   std::filesystem::create_directory(temp);
   auto graph = temp / "graph.edges";
   std::ofstream(graph) << "0 1\n0 2 # second edge\n2 0\n";
-  auto g = options({"--graph", graph.string(), "--full", "--sizes", "64"});
+  auto g = options({"--graph", graph.string(), "--sizes", "64"});
+  assert(g.mode == TrafficMode::graph && g.full);
   auto edges = make_connections(g, 3);
   assert(edges.size() == 3);
   assert(edges[0].id == 0 && edges[0].sender == 0 && edges[0].receiver == 1);
   assert(edges[1].id == 1 && edges[1].sender == 0 && edges[1].receiver == 2);
   assert(edges[2].id == 2 && edges[2].sender == 2 && edges[2].receiver == 0);
   rejects([&] { make_connections(g, 2); });
-  rejects([&] { options({"--graph", graph.string()}); });
+  for (const auto &args : std::vector<std::vector<std::string>>{
+           {"--graph", graph.string()},
+           {"--mode", "graph", "--graph", graph.string()},
+           {"--graph", graph.string(), "--mode", "graph"},
+           {"--graph", graph.string(), "--full"}}) {
+    auto parsed = options(args);
+    assert(parsed.mode == TrafficMode::graph && parsed.full);
+    assert(parsed.graph_file == graph.string());
+  }
+  for (const auto &mode : {"one-to-one", "one-to-many", "many-to-one"}) {
+    rejects([&] { options({"--mode", mode, "--graph", graph.string()}); });
+    rejects([&] { options({"--graph", graph.string(), "--mode", mode}); });
+    assert(!options({"--mode", mode}).full);
+  }
+  rejects([] { options({"--mode", "graph"}); });
+  rejects([] { options({"--graph"}); });
+  rejects([] { options({"--graph", ""}); });
   for (const auto &invalid : {"0 1 8\n", "0 1\n0 1\n", "0 0\n", ""}) {
     std::ofstream(graph) << invalid;
     rejects([&] { make_connections(g, 3); });
+  }
+  // A non-default star hub is expressed through graph edges.
+  for (int hub = 1; hub < 4; ++hub) {
+    for (bool fanout : {false, true}) {
+      {
+        std::ofstream output(graph);
+        for (int peer = 0; peer < 4; ++peer)
+          if (peer != hub)
+            output << (fanout ? hub : peer) << " " << (fanout ? peer : hub)
+                   << "\n";
+      }
+      auto star = make_connections(g, 4);
+      assert(star.size() == 3);
+      for (const auto &edge : star)
+        assert((fanout ? edge.sender : edge.receiver) == hub);
+    }
   }
   std::filesystem::remove_all(temp);
   rejects([] { options({"--mode", "many-to-many"}); });
@@ -111,8 +139,5 @@ int main() {
   assert(schedule.for_size(64) == 10 && schedule.for_size(65) == 20);
   assert(schedule.for_size(4096) == 20);
   rejects([] { make_connections(options({}), 3); });
-  rejects([] {
-    make_connections(options({"--mode", "one-to-many", "--root", "3"}), 3);
-  });
   rejects([] { make_connections(options({"--mode", "many-to-one"}), 1); });
 }
