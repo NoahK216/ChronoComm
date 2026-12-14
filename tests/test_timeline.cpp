@@ -2,30 +2,35 @@
 #include "chronocomm.cpp"
 #undef main
 #include <cassert>
+#include <cstdint>
 
 static void close(double actual, double expected) {
   assert(std::abs(actual - expected) < 1e-7);
 }
 
 int main() {
-  const std::vector<ClockEdge> edges{{0,1},{1,2},{2,3},{3,0},{0,2},{1,0}};
-  const auto stages=clock_stages(edges);
+  const std::vector<ClockEdge> edges{{0, 1}, {1, 2}, {2, 3},
+                                     {3, 0}, {0, 2}, {1, 0}};
+  const auto stages = clock_stages(edges);
   std::set<int> visited;
-  for (const auto &stage:stages) {
+  for (const auto &stage : stages) {
     std::set<int> endpoints;
-    for (int i:stage) {
+    for (int i : stage) {
       assert(visited.insert(i).second);
       assert(endpoints.insert(edges[i].first).second);
       assert(endpoints.insert(edges[i].second).second);
     }
   }
-  assert(visited.size()==edges.size());
-  assert(stages[0].size()==2); // Disjoint (0,1) and (2,3) run together.
-  TimeLine directed{2,10,.5};
-  const auto inverted=reverse_clock(directed);
-  close(inverted.offset_s,-2);close(inverted.timestamp_s,12);close(inverted.rtt_s,.5);
-  const auto restored=reverse_clock(inverted);
-  close(restored.offset_s,directed.offset_s);close(restored.timestamp_s,directed.timestamp_s);
+  assert(visited.size() == edges.size());
+  assert(stages[0].size() == 2); // Disjoint (0,1) and (2,3) run together.
+  TimeLine directed{2, 10, .5};
+  const auto inverted = reverse_clock(directed);
+  close(inverted.offset_s, -2);
+  close(inverted.timestamp_s, 12);
+  close(inverted.rtt_s, .5);
+  const auto restored = reverse_clock(inverted);
+  close(restored.offset_s, directed.offset_s);
+  close(restored.timestamp_s, directed.timestamp_s);
   TimeLine best;
   best.observe(10, 9, 12); // RTT 2, midpoint 11, offset +2.
   close(best.offset_s, 2);
@@ -55,6 +60,23 @@ int main() {
   }
   assert(rejected);
 
+  // Every payload slot stays aligned even for an odd maximum message size.
+  Pattern alignment_pattern;
+  alignment_pattern.outgoing.resize(2);
+  alignment_pattern.incoming.resize(2);
+  Buffers aligned(alignment_pattern, 3, 17);
+  assert(aligned.stride >= 17 && aligned.stride % payload_alignment() == 0);
+  for (size_t slot = 0; slot < 6; ++slot) {
+    assert(reinterpret_cast<std::uintptr_t>(aligned.send.data() +
+                                            slot * aligned.stride) %
+               payload_alignment() ==
+           0);
+    assert(reinterpret_cast<std::uintptr_t>(aligned.receive.data() +
+                                            slot * aligned.stride) %
+               payload_alignment() ==
+           0);
+  }
+
   // Two connections with opposite drift and two message indices. Large,
   // unequal clock origins expose interpolation on the wrong clock axis.
   std::vector<TimeLine> pre = {{100.01, 10, 1}, {-19.98, 20, 1}};
@@ -72,8 +94,10 @@ int main() {
     const auto *values = measured.completion[slot].samples_us.data();
     close(values[0], expected[slot][0]);
     close(values[1], expected[slot][1]);
-    close(measured.completion[slot].mean(), (expected[slot][0] + expected[slot][1]) / 2);
-    close(measured.completion[slot].median(), (expected[slot][0] + expected[slot][1]) / 2);
+    close(measured.completion[slot].mean(),
+          (expected[slot][0] + expected[slot][1]) / 2);
+    close(measured.completion[slot].median(),
+          (expected[slot][0] + expected[slot][1]) / 2);
   }
   // Check MPI block counts before attempting a potentially huge allocation.
   Pattern pattern;

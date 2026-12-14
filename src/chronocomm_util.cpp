@@ -11,6 +11,22 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <unistd.h>
+
+size_t payload_alignment() {
+  static const size_t alignment = [] {
+    const long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0)
+      throw std::runtime_error("cannot determine payload page alignment");
+    return static_cast<size_t>(page);
+  }();
+  return alignment;
+}
+
+size_t payload_stride(size_t max_size) {
+  const size_t alignment = payload_alignment();
+  return (max_size + alignment - 1) / alignment * alignment;
+}
 
 static int parse_int_arg(const char *name, const char *value) {
   if (value == nullptr) {

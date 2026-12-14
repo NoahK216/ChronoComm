@@ -3,8 +3,37 @@
 #include "moment.hpp"
 #include <mpi.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <limits>
+#include <new>
 #include <string>
 #include <vector>
+
+size_t payload_alignment();
+size_t payload_stride(size_t max_size);
+
+template <typename T> struct PayloadAllocator {
+  using value_type = T;
+  PayloadAllocator() = default;
+  template <typename U> PayloadAllocator(const PayloadAllocator<U> &) {}
+  T *allocate(size_t count) {
+    if (count > std::numeric_limits<size_t>::max() / sizeof(T))
+      throw std::bad_array_new_length();
+    void *storage = nullptr;
+    if (posix_memalign(&storage, std::max(payload_alignment(), alignof(T)),
+                       count * sizeof(T)) != 0)
+      throw std::bad_alloc();
+    return static_cast<T *>(storage);
+  }
+  void deallocate(T *storage, size_t) noexcept { std::free(storage); }
+  template <typename U> bool operator==(const PayloadAllocator<U> &) const {
+    return true;
+  }
+  template <typename U> bool operator!=(const PayloadAllocator<U> &) const {
+    return false;
+  }
+};
 
 struct IterationRange {
   int max_size;

@@ -215,7 +215,8 @@ int main(int argc, char **argv) {
           for (int i = 0; i < window; ++i) {
             const char value = static_cast<char>(
                 1 + pattern.outgoing[c].id * 32 + i + round * 64);
-            auto begin = buffers.send.begin() + (c * window + i) * bytes;
+            auto begin =
+                buffers.send.begin() + (c * window + i) * buffers.stride;
             std::fill(begin, begin + bytes, value);
           }
         }
@@ -224,7 +225,8 @@ int main(int argc, char **argv) {
           for (int i = 0; i < window; ++i) {
             const char expected = static_cast<char>(
                 1 + pattern.incoming[c].id * 32 + i + round * 64);
-            auto begin = buffers.receive.begin() + (c * window + i) * bytes;
+            auto begin =
+                buffers.receive.begin() + (c * window + i) * buffers.stride;
             assert(std::all_of(begin, begin + bytes,
                                [&](char b) { return b == expected; }));
           }

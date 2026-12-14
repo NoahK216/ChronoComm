@@ -18,13 +18,13 @@ constexpr int clock_calibration_iters = 128;
 constexpr bool per_connection_clock = CHRONOCOMM_CLOCK_PER_CONNECTION;
 
 struct Buffers {
-  std::vector<char> send, receive;
+  std::vector<char, PayloadAllocator<char>> send, receive;
   std::vector<MPI_Request> sends, receives, feedback;
   std::vector<double> outgoing_times, incoming_times;
   size_t stride;
   int samples_per_connection = 0;
   Buffers(const Pattern &pattern, int window, int max_size) {
-    stride = max_size;
+    stride = payload_stride(static_cast<size_t>(max_size));
     const size_t nsends = pattern.outgoing.size() * window;
     const size_t nrecvs = pattern.incoming.size() * window;
     send.assign(nsends * stride, 1);

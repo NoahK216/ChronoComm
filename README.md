@@ -65,6 +65,16 @@ topologies in separate files. The batch log records placement and output paths.
 
 ## Timing and output
 
+Payload storage is page-aligned, and the per-message buffer stride is rounded
+up to a page so every connection/window slot retains that alignment. Allocation
+and initialization remain outside the timed iterations. A stderr diagnostic
+records alignment and stride. This matters on Frontier: unaligned vector-backed
+host buffers substantially reduced large-message completion rates in a controlled
+comparison, while page-aligned buffers recovered the blocking OMB rate. Preserve
+the buffer layout when comparing datasets; profiles collected before this change
+describe a different memory layout. Allocation uses the padded stride rather
+than just the maximum message size per slot.
+
 Receivers post all incoming receives before a barrier on the active-rank communicator. Each sender then
 records its own start and posts all its sends. Receivers timestamp each
 `MPI_Waitany` completion into a retained block for each incoming connection.
