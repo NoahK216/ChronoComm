@@ -9,7 +9,8 @@ import unittest
 class CSVTests(unittest.TestCase):
     def test_summary_pools_raw_samples(self):
         binary = Path(__file__).resolve().parents[1] / "test_csv"
-        output = subprocess.check_output([str(binary), "star", "pool"], text=True)
+        output = subprocess.check_output([str(binary), "star", "pool"],
+                                         universal_newlines=True)
         rows = [line.split() for line in output.splitlines() if line.startswith("idx")]
         self.assertEqual(len(rows), 4)
         for event, index, median, std, count in rows:
@@ -26,7 +27,8 @@ class CSVTests(unittest.TestCase):
                                         ("star", "one-to-many", 2),
                                         ("graph", "graph", 2)):
             with self.subTest(mode=mode):
-                output = subprocess.check_output([str(binary), arg], text=True)
+                output = subprocess.check_output([str(binary), arg],
+                                                 universal_newlines=True)
                 self.assertEqual(output.count(header), 1)
                 self.assertNotIn("#", output)
                 rows = list(csv.DictReader(io.StringIO(output)))
