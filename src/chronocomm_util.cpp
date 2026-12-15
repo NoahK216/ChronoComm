@@ -61,6 +61,23 @@ static std::vector<int> parse_message_sizes(const std::string &value) {
   constexpr int default_max = 65536;
   constexpr int default_increment = 2;
 
+  // Accept recursive comma separated lists
+  if (value.find(',') != std::string::npos) {
+    std::vector<int> sizes;
+    std::stringstream parts(value);
+    std::string part;
+    if (value.back() == ',') {
+      throw std::runtime_error("empty message size in --sizes");
+    }
+    while (std::getline(parts, part, ',')) {
+      const auto parsed = parse_message_sizes(part);
+      sizes.insert(sizes.end(), parsed.begin(), parsed.end());
+    }
+    std::sort(sizes.begin(), sizes.end());
+    sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
+    return sizes;
+  }
+
   auto parse_size = [](const std::string &text) {
     std::stringstream stream(text);
     long long base = 0;
@@ -211,7 +228,7 @@ static IterationSchedule parse_iteration_arg(const std::string &arg,
 
 [[noreturn]] void usage(const char *argv0) {
   std::cerr << "Usage: " << argv0 << " [options]\n"
-            << "  --sizes [MIN]:MAX[:INCR]\n"
+            << "  --sizes SIZE|[MIN]:MAX[:INCR][,...]\n"
             << "          N selects only N; bounds may use BASE^EXP\n"
             << "  --window N\n"
             << "  --iters N|MAX:COUNT[,MAX:COUNT...]\n"

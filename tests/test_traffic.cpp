@@ -25,6 +25,10 @@ void rejects(const std::function<void()> &action) {
 }
 
 int main() {
+  assert(options({"--sizes", "1:16,7,16,2^5"}).sizes ==
+         std::vector<int>({1, 2, 4, 7, 8, 16, 32}));
+  for (const auto &bad : {"1,", ",1", "1,,2", "1,0", "1,4:2"})
+    rejects([&] { options({"--sizes", bad}); });
   const auto csv = options({"--csv"});
   assert(csv.csv && csv.full);
   auto opts = options({});

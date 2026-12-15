@@ -12,6 +12,10 @@ Reports are written to standard output; redirect the launch to save them:
 srun -N 2 -n 2 ./chronocomm --window 8 --sizes 64:1048576 > results.out
 ```
 
+`--sizes` accepts comma-separated sizes and geometric ranges, for example
+`--sizes 1:64,130,1024:4194304`. Entries are sorted and deduplicated. A single
+size remains exact; ranges use `[MIN]:MAX[:INCR]` with a default multiplier of 2.
+
 `--mode one-to-one` is the default and includes multipair runs. With `2P` ranks,
 sender `i` talks only to receiver `i+P`, giving P disjoint one-to-one connections.
 Two ranks give one connection. Use graph mode for general directed traffic.
