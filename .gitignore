@@ -8,10 +8,4 @@ test_csv
 test_report
 test_timeline
 test_chronocomm_mpi
-
 test_clock_calibration_mpi
-.clock-calibration
-
-/clock-calibration-*/
-/clock-calibration-*.out
-/clock-calibration-*.err

@@ -233,6 +233,7 @@ static IterationSchedule parse_iteration_arg(const std::string &arg,
             << "  --window N\n"
             << "  --iters N|MAX:COUNT[,MAX:COUNT...]\n"
             << "  --warmup N|MAX:COUNT[,MAX:COUNT...]\n"
+            << "  --clock-calibration node|connection (default: node)\n"
             << "  --mode one-to-one|one-to-many|many-to-one|graph (default: "
                "one-to-one)\n"
             << "  --graph FILE Directed edges (sets graph mode)\n"
@@ -280,6 +281,14 @@ Options parse_options(int argc, char **argv, int rank) {
       opts.iters = parse_iteration_arg("--iters", need_value("--iters"));
     } else if (arg == "--warmup") {
       opts.warmup = parse_iteration_arg("--warmup", need_value("--warmup"));
+    } else if (arg == "--clock-calibration") {
+      const std::string scope = need_value("--clock-calibration");
+      if (scope == "node")
+        opts.per_connection_clock = false;
+      else if (scope == "connection")
+        opts.per_connection_clock = true;
+      else
+        throw std::runtime_error("unknown clock calibration scope: " + scope);
     } else if (arg == "-f" || arg == "--full") {
       opts.full = true;
     } else if (arg == "--csv") {

@@ -58,6 +58,7 @@ struct Options {
   IterationSchedule warmup = {100, {}};
   bool full = false;
   bool csv = false;
+  bool per_connection_clock = false;
   std::string graph_file;
 };
 

@@ -25,6 +25,12 @@ void rejects(const std::function<void()> &action) {
 }
 
 int main() {
+  assert(!options({}).per_connection_clock);
+  assert(!options({"--clock-calibration", "node"}).per_connection_clock);
+  assert(options({"--clock-calibration", "connection"}).per_connection_clock);
+  rejects([] { options({"--clock-calibration"}); });
+  rejects([] { options({"--clock-calibration", ""}); });
+  rejects([] { options({"--clock-calibration", "rank"}); });
   assert(options({"--sizes", "1:16,7,16,2^5"}).sizes ==
          std::vector<int>({1, 2, 4, 7, 8, 16, 32}));
   for (const auto &bad : {"1,", ",1", "1,,2", "1,0", "1,4:2"})

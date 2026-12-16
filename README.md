@@ -107,16 +107,16 @@ in separate stages. The topology plan is created once, but every calibration
 round selects fresh anchors. No anchors are reused across message sizes.
 
 This mode requires a common `MPI_Wtime` clock domain across ranks on each host.
-For a timer implementation with process-specific epochs, use the per-connection
-build instead. MPI itself does not guarantee this per-node timer property.
+For a timer implementation with process-specific epochs, select per-connection
+calibration at runtime. MPI itself does not guarantee this per-node timer property.
 
 ```sh
-make CLOCK_CALIBRATION=connection  # -DCHRONOCOMM_CLOCK_PER_CONNECTION=1
-make CLOCK_CALIBRATION=node        # default; switches back and rebuilds
+srun -N 2 -n 2 ./chronocomm --clock-calibration connection
+srun -N 2 -n 2 ./chronocomm --clock-calibration node  # default
 ```
 
-The Makefile tracks changes to this flag, so switching scopes rebuilds without
-requiring `make clean`. The connection build retains independent, directed
+Both scopes use the same executable; no rebuild is needed. The connection scope
+retains independent, directed
 per-connection calibrations (also 128 exchanges, no clock warmups); disjoint rank
 pairs run concurrently. A startup diagnostic on standard error records scope, probes, exchanges, and
 stage count; standard output retains the existing measurement-table format.
@@ -137,7 +137,7 @@ For a selected tuple `(tm1, ts1, tm2)`, the sender-minus-receiver offset is
 `tm1 + (tm2 - tm1)/2 - ts1`; its timestamp is `ts1` on the receiver's clock.
 After the second sync, each receiver completion timestamp is corrected using
 linear interpolation between that connection's two offset/timestamp anchors
-(shared by node pair in the default build).
+(shared by node pair in the default scope).
 Senders store start and post times during collection; receivers retain raw
 completion timestamps in connection/iteration/index order. After feedback,
 senders apply the interpolated offset directly to every receiver timestamp and
@@ -250,6 +250,7 @@ two simulated nodes with two ranks each, including exclusion of the other hub-no
 the rank-0 hub, calibration, and both reporting modes. Its routing fixtures simulate placement so it also runs
 locally; this does not replace a real multi-node benchmark run.
 
+This regression uses per-node clock calibration.
 
 ## Directed graphs
 
@@ -286,13 +287,17 @@ exact rank hostfile used for each node count.
 
 ## Node-calibration regression
 
-From this directory, `sbatch tests/clock-calibration.batch` runs a four-node,
-two-ranks-per-node regression in an archived source snapshot. It builds both
-clock scopes, exercises rotated stars and disjoint pairs, checks the existing
-payload/statistics regressions, and checks duplicate/reverse/intra-node edges.
+Build the topology regression with `make test_clock_calibration_mpi`, then run
+it inside a suitable four-node allocation:
+
+```sh
+srun -N 4 -n 8 --ntasks-per-node=2 ./test_clock_calibration_mpi
+```
+
+It exercises both clock scopes in one executable, including
+duplicate/reverse/intra-node edges.
 The topology test verifies that three node pairs occupy two stages and that all
-connections sharing a node pair receive the same selected tuple. The default
-workspace binary is not modified by this batch test.
+connections sharing a node pair receive the same selected tuple.
 
 First-round validation of the node-calibration change:
 

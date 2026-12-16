@@ -11,11 +11,7 @@
 #include <stdexcept>
 
 namespace {
-#ifndef CHRONOCOMM_CLOCK_PER_CONNECTION
-#define CHRONOCOMM_CLOCK_PER_CONNECTION 0
-#endif
 constexpr int clock_calibration_iters = 128;
-constexpr bool per_connection_clock = CHRONOCOMM_CLOCK_PER_CONNECTION;
 
 struct Buffers {
   std::vector<char, PayloadAllocator<char>> send, receive;
@@ -153,11 +149,11 @@ void exchange_timestamps(const Pattern &pattern, Buffers &buffers) {
 void run_profile(const Options &opts, int rank, int nranks, MPI_Comm comm) {
   Pattern pattern = make_pattern(opts, rank, nranks, comm);
   ClockCalibrationPlan clock_plan(comm, clock_edges(pattern),
-                                  per_connection_clock,
+                                  opts.per_connection_clock,
                                   clock_calibration_iters);
   if (rank == 0)
     std::cerr << "# Clock calibration: "
-              << (per_connection_clock ? "connection" : "node")
+              << (opts.per_connection_clock ? "connection" : "node")
               << "; rounds=" << clock_calibration_iters
               << "; warmups=0; exchanges=" << clock_plan.exchange_count()
               << "; stages=" << clock_plan.stage_count() << '\n';
