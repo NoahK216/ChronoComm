@@ -204,17 +204,18 @@ the rank-to-node mapping in `sender_rank` and `sender_node`. Such rows retain
 mode/P/W/S and leave connection ID, receiver fields, index, and measurements
 empty. They are metadata, not samples.
 
-Read this format directly with a standard CSV reader. Keysight's ChronoComm
+Read this format directly with a standard CSV reader. The ChronoComm
 loader currently accepts the text reports; CSV support will be added separately.
 Text output remains the default.
 
-The canonical Python loader supports summary and full output:
+The canonical Python loader requires full text reports collected with
+`--full`; summary reports are rejected. Run this example from the enclosing repository root, or put that root on your Python import path:
 
 ```python
 from pathlib import Path
-from keysight.model.analysis.windowbench_loader import load_windowbench_table
+from model.analysis.chronocomm_loader import load_chronocomm_table
 
-table = load_windowbench_table(Path("chronocomm_star-123.out"))
+table = load_chronocomm_table(Path("chronocomm_star-123.out"))
 result = table[3][8]  # P connections, W messages per connection
 size = result.for_size(1024)
 endpoints = result.connections[0]
@@ -225,17 +226,21 @@ posting = size.senders[endpoints.sender]
 `table.mode`, `table.root`, and `table.full` retain the report identity.
 `size.statistic` distinguishes median from mean headers; the existing numeric
 field `EventMeasurement.mean_us` retains its historical API name even for
-median reports. Summary output still uses `size.index(i)` and
-`size.all_posted`. Full reports have no synthesized summary. Tables reject
-mixed modes, roots, full/summary layouts, or statistics rather than combining
+median reports. Full reports have no synthesized summary: select a connection
+before reading an index, and use `size.senders` for sender posting measurements.
+Tables reject mixed modes, roots, or statistics rather than combining
 incompatible measurements. Endpoint/node metadata is checked across sizes.
 
 ## Validation
 
-Run the connection/CLI tests with `make check`. Run loader tests from the
-repository root with `python3 -m unittest model.analysis.test_loaders
-model.analysis.test_windowbench_modes`. MPI behavior also needs inter-node
-validation; a single-host launch of a star is deliberately rejected.
+Run the connection/CLI tests with `make check` from this directory. Run the loader tests from the enclosing repository root:
+
+```sh
+python3 -m unittest model.analysis.test_loaders model.analysis.test_chronocomm_modes
+```
+
+MPI behavior also needs inter-node validation; a single-host launch of a star
+is deliberately rejected.
 
 The MPI regression executable (`make test_chronocomm_mpi`, then
 `mpiexec -n 3 ./test_chronocomm_mpi` with the matching MPI installation) checks
