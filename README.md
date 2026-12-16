@@ -1,5 +1,8 @@
 # ChronoComm
 
+ChronoComm is licensed under the [BSD 3-Clause License](LICENSE).
+Copyright (c) 2026, The Ohio State University.
+
 Build with an MPI C++17 compiler loaded:
 
 ```sh
