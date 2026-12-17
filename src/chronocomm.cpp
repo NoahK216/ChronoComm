@@ -151,12 +151,6 @@ void run_profile(const Options &opts, int rank, int nranks, MPI_Comm comm) {
   ClockCalibrationPlan clock_plan(comm, clock_edges(pattern),
                                   opts.per_connection_clock,
                                   clock_calibration_iters);
-  if (rank == 0)
-    std::cerr << "# Clock calibration: "
-              << (opts.per_connection_clock ? "connection" : "node")
-              << "; rounds=" << clock_calibration_iters
-              << "; warmups=0; exchanges=" << clock_plan.exchange_count()
-              << "; stages=" << clock_plan.stage_count() << '\n';
   Buffers buffers(pattern, opts.window,
                   *std::max_element(opts.sizes.begin(), opts.sizes.end()));
   if (rank == 0 && opts.csv)
